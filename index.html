@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>דף הבית</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <h1>דף הבית</h1>
+      </header>
+
+      <main class="app-content">
+        <aside class="closed-history-panel" aria-labelledby="closed-history-title">
+          <header class="closed-history-heading">
+            <div>
+              <h2 id="closed-history-title">ספרים שנסגרו</h2>
+              <p>פתיחה מחדש במקום האחרון</p>
+            </div>
+            <button id="refresh-closed-history" class="history-refresh-button" type="button" aria-label="רענון הספרים שנסגרו" title="רענון">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.35 5.65"></path><path d="M20 5v6h-6"></path></svg>
+            </button>
+          </header>
+          <div id="closed-history-status" class="closed-history-status" role="status" aria-live="polite">טוען היסטוריה…</div>
+          <div id="closed-history-list" class="closed-history-list" aria-label="היסטוריית ספרים שנסגרו">
+            <button id="closed-history-load-more" class="closed-history-load-more hidden" type="button">הצג עוד 10 ספרים</button>
+          </div>
+        </aside>
+
+        <div class="home-main-column">
+        <section class="search-panel" aria-label="איתור ספר">
+          <form id="search-form" class="search-form" role="search">
+            <label class="search-field" for="book-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5"></circle>
+                <path d="m16 16 4 4"></path>
+              </svg>
+              <input
+                id="book-search"
+                name="query"
+                autofocus
+                type="search"
+                inputmode="search"
+                autocomplete="off"
+                placeholder="איתור ספר, לדוגמא: בראשית פרק א׳"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="results"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-describedby="search-help search-status"
+              >
+            </label>
+            <ul id="results" class="results hidden" role="listbox" aria-label="תוצאות חיפוש"></ul>
+            <div class="reference-search-options">
+              <p id="search-help" class="supporting-text">הקלד לפחות שתי אותיות ובחר ספר מהרשימה.</p>
+              <label class="reference-personal-books"><input id="include-personal-reference-books" type="checkbox" checked> כולל ספרים אישיים</label>
+            </div>
+          </form>
+
+          <div id="search-status" class="status" role="status" aria-live="polite"></div>
+
+          <div class="content-search-block">
+            <form id="content-search-form" class="content-search-form" role="search" aria-label="חיפוש בתוך הספרים">
+              <div class="search-field content-search-field">
+                <button id="content-search-submit" class="content-search-submit" type="submit" aria-label="חפש בתוך הספרים">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="11" cy="11" r="6.5"></circle>
+                    <path d="m16 16 4 4"></path>
+                  </svg>
+                </button>
+                <input id="content-search" type="search" autocomplete="off" placeholder="חיפוש בתוך הספרים" aria-label="חיפוש בתוך הספרים" role="combobox" aria-autocomplete="list" aria-controls="content-search-results" aria-haspopup="listbox" aria-expanded="false">
+                <button id="content-search-clear-button" class="search-inline-button hidden" type="button" aria-label="נקה את החיפוש">×</button>
+                <button id="content-search-history-button" class="search-inline-button" type="button" aria-label="היסטוריית חיפושים" aria-haspopup="menu" aria-expanded="false" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4.5v5h5"></path><path d="M12 7v5l3 2"></path></svg>
+                </button>
+                <button id="content-search-settings-button" class="search-settings-button" type="button" aria-label="הגדרות חיפוש" aria-haspopup="true" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10"></path><path d="M18 7h2"></path><circle cx="16" cy="7" r="2"></circle><path d="M4 17h2"></path><path d="M10 17h10"></path><circle cx="8" cy="17" r="2"></circle></svg>
+                </button>
+                <button id="content-search-native-button" class="content-native-search-button" type="button" title="פתח את החיפוש המובנה של אוצריא" aria-label="פתח את החיפוש המובנה של אוצריא">חיפוש באוצריא</button>
+              </div>
+
+              <div id="content-search-history" class="content-search-history hidden" role="menu" aria-label="היסטוריית חיפושים"></div>
+
+              <div id="content-search-settings" class="content-search-settings hidden">
+                <fieldset class="content-mode-fieldset">
+                  <legend>סוג החיפוש</legend>
+                  <div id="content-search-mode" class="content-mode-switch" role="radiogroup" aria-label="סוג החיפוש">
+                    <button type="button" data-mode="exact" aria-pressed="true">מדויק</button>
+                    <button type="button" data-mode="advanced" aria-pressed="false">מתקדם</button>
+                    <button type="button" data-mode="fuzzy" aria-pressed="false">מקורב</button>
+                  </div>
+                  <p id="content-mode-help" class="content-setting-help"></p>
+                </fieldset>
+                <div class="content-scope-wrap">
+                  <button id="content-scope-button" class="content-scope-button" type="button" aria-haspopup="true" aria-expanded="false">
+                    <span aria-hidden="true">☰</span><span id="content-scope-label">סינון לפי ספר או מחבר</span><span aria-hidden="true">⌄</span>
+                  </button>
+                  <div id="content-scope-menu" class="content-scope-menu hidden">
+                    <input id="content-scope-search" type="search" autocomplete="off" placeholder="חיפוש ספר או מחבר" role="combobox" aria-autocomplete="list" aria-controls="content-scope-results" aria-haspopup="listbox" aria-expanded="false">
+                    <div id="content-scope-results" class="content-scope-results" role="listbox" aria-label="תוצאות סינון"></div>
+                    <label>תקופה
+                      <select id="content-scope-era">
+                        <option value="__choose__" hidden>בחר תקופה נוספת…</option>
+                        <option value="__all__">כל התקופות (ללא סינון)</option>
+                      </select>
+                    </label>
+                    <label>חיפוש בספרי כרטיס
+                      <select id="content-scope-card">
+                        <option value="">ללא סינון לפי כרטיס</option>
+                      </select>
+                    </label>
+                    <label class="content-scope-check"><input id="content-scope-base" type="checkbox"> ספרי יסוד בלבד</label>
+                  </div>
+                  <div id="content-scope-chips" class="content-scope-chips"></div>
+                </div>
+                <label id="content-word-match-row">התאמת מילים
+                  <select id="content-word-match">
+                    <option value="all">כל המילים</option>
+                    <option value="anyWord">מילה אחת לפחות</option>
+                    <option value="mostWords">רוב המילים</option>
+                    <option value="atLeast">לפחות מספר מילים</option>
+                  </select>
+                </label>
+                <label id="content-word-count-row">מספר מילים נדרש
+                  <input id="content-word-count" type="number" min="1" max="30" value="2">
+                </label>
+                <label id="content-proximity-row">טווח הקרבה
+                  <select id="content-proximity-scope">
+                    <option value="wordDistance">מרווח בין מילים</option>
+                    <option value="sameParagraph">באותה פסקה</option>
+                    <option value="sameSection">תחת אותה כותרת</option>
+                  </select>
+                </label>
+                <label id="content-distance-row"><span id="content-distance-label">מרווח בין מילים</span>
+                  <input id="content-distance" type="number" min="0" max="30" value="0">
+                </label>
+                <fieldset class="content-expert-fieldset content-extra-search-options">
+                  <legend>אפשרויות חיפוש נוספות</legend>
+                  <label class="content-scope-check"><input id="content-any-order" type="checkbox"> אין חשיבות לסדר המילים</label>
+                  <p class="content-setting-help">התוסף מריץ את צירופי סדר המילים ומאחד את התוצאות. עד ארבע מילים בחיפוש אחד.</p>
+                  <label class="content-scope-check"><input id="content-regex-enabled" type="checkbox"> חיפוש לפי ביטוי רגולרי (Regex)</label>
+                  <div id="content-regex-options" class="content-regex-options hidden">
+                    <label class="content-scope-check"><input id="content-regex-case-sensitive" type="checkbox"> הבחנה בין אותיות גדולות וקטנות</label>
+                    <p class="content-setting-help">הביטוי נבדק על שורות התוצאה שאותרו באינדקס של אוצריא. נדרש לפחות רצף מילולי אחד בביטוי כדי לצמצם את מועמדי החיפוש.</p>
+                  </div>
+                </fieldset>
+                <label>סדר תוצאות
+                  <select id="content-order">
+                    <option value="relevance">רלוונטיות</option>
+                    <option value="catalogue">סדר הספרייה</option>
+                    <option value="generation">סדר הדורות</option>
+                  </select>
+                </label>
+                <label>מיזוג תוצאות
+                  <select id="content-grouping">
+                    <option value="none">ללא</option>
+                    <option value="sameSection">לפי סעיף</option>
+                    <option value="identicalText">טקסט זהה</option>
+                  </select>
+                </label>
+                <label id="content-negative-row">מילים שלא יופיעו
+                  <input id="content-negative-query" type="text" autocomplete="off">
+                </label>
+                <fieldset id="content-word-options-fieldset" class="content-word-options-fieldset">
+                  <legend>אפשרויות לכל המילים</legend>
+                  <div id="content-word-options" class="content-word-options"></div>
+                </fieldset>
+                <fieldset id="content-per-word-fieldset" class="content-expert-fieldset">
+                  <legend>אפשרויות מתקדמות לכל מילה</legend>
+                  <p class="content-setting-help">אפשרויות מילה, מילים חלופיות ומרווח ידני בין כל שתי מילים סמוכות. ההגדרות מתעדכנות לפי השאילתה הנוכחית.</p>
+                  <div id="content-per-word-options" class="content-per-word-options"></div>
+                </fieldset>
+                <fieldset id="content-negative-fieldset" class="content-expert-fieldset">
+                  <legend>חיפוש שלילי מתקדם</legend>
+                  <div class="content-expert-grid">
+                    <label>טווח הקרבה בשלילה
+                      <select id="content-negative-proximity-scope"></select>
+                    </label>
+                    <label><span id="content-negative-distance-label">מרווח בשלילה</span>
+                      <input id="content-negative-distance" type="number" min="0" max="30" value="0">
+                    </label>
+                  </div>
+                  <div class="content-subheading">אפשרויות לכל המילים המוחרגות</div>
+                  <div id="content-negative-options" class="content-word-options"></div>
+                  <div id="content-negative-per-word-options" class="content-per-word-options"></div>
+                </fieldset>
+                <fieldset id="content-engine-fieldset" class="content-expert-fieldset">
+                  <legend>אפשרויות מנוע</legend>
+                  <div class="content-expert-grid">
+                    <label>מספר תוצאות מרבי
+                      <input id="content-limit" type="number" min="1" max="500" value="100">
+                    </label>
+                    <label class="content-scope-check"><input id="content-book-counts" type="checkbox"> בקש ספירה לפי ספר</label>
+                  </div>
+                  <label>Facet paths מתקדמים (אחד בכל שורה)
+                    <textarea id="content-facets" rows="2" placeholder="/תנך"></textarea>
+                  </label>
+                </fieldset>
+                <button id="content-reset-settings" class="content-reset-settings" type="button">חזרה לברירת מחדל</button>
+              </div>
+              <div id="content-search-status" class="status" role="status" aria-live="polite"></div>
+              <details id="content-book-counts-panel" class="content-search-book-counts hidden">
+                <summary id="content-book-counts-summary">פירוט תוצאות לפי ספר</summary>
+                <div id="content-book-counts-list" class="content-search-book-counts-list"></div>
+              </details>
+              <div id="content-search-results" class="content-search-results hidden" role="listbox" aria-label="תוצאות חיפוש בתוכן"></div>
+              <button id="content-search-load-more" class="secondary compact hidden" type="button">טען תוצאות נוספות</button>
+            </form>
+          </div>
+        </section>
+
+        <section class="plugins-panel" aria-label="התוספים שלי">
+          <div id="plugins-status" class="plugins-status" role="status" aria-live="polite">טוען תוספים…</div>
+          <div id="plugin-shortcuts" class="plugin-shortcuts" aria-label="תוספים מותקנים"></div>
+        </section>
+
+        <section class="cards-panel" aria-labelledby="cards-title">
+          <div class="section-heading cards-section-heading">
+            <h2 id="cards-title">הכרטיסים שלי</h2>
+            <button id="import-study-links" class="import-study-links hidden" type="button">ייבא כרטיסים מתוסף שערי תורה</button>
+          </div>
+          <div id="cards-status" class="cards-status" role="status" aria-live="polite"></div>
+          <div id="card-shortcuts" class="card-shortcuts" aria-label="כרטיסים שמורים">
+            <div class="add-card-wrap">
+              <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" aria-haspopup="menu" aria-expanded="false">+</button>
+              <div id="add-card-menu" class="add-card-menu hidden" role="menu">
+                <button type="button" role="menuitem" data-card-action="empty">יצירת כרטיס חדש</button>
+                <button type="button" role="menuitem" data-card-action="open-books">יצירת כרטיס מהספרים הפתוחים</button>
+                <button id="show-hidden-card-menu-item" type="button" role="menuitem" data-card-action="show-hidden">הצגת כרטיס מוסתר…</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="hiddenCardsDialog" class="card-selection-dialog">
+      <form method="dialog" class="hidden-cards-dialog-form">
+        <div class="dialog-header">
+          <h2>הצגת כרטיס מוסתר</h2>
+          <button id="hiddenCardsCloseButton" class="icon-button" type="button" aria-label="סגור">×</button>
+        </div>
+        <p id="hiddenCardsEmpty" class="hint hidden">אין כרטיסים מוסתרים.</p>
+        <p class="hidden-cards-dialog-help">סמן כרטיס אחד או יותר להצגה בדף הבית</p>
+        <div id="hiddenCardsGrid" class="hidden-cards-grid" role="group" aria-label="כרטיסים מוסתרים"></div>
+        <div class="dialog-actions">
+          <button id="hiddenCardsCancelButton" type="button" class="secondary">ביטול</button>
+          <button id="hiddenCardsShowButton" type="button" disabled>הצג מסומנים בדף הבית</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="groupDialog">
+        <form id="groupForm" method="dialog">
+          <div class="dialog-header">
+            <h2 id="dialogTitle">כרטיס חדש</h2>
+            <button id="closeDialogButton" class="icon-button" type="button" aria-label="סגור">×</button>
+          </div>
+
+          <div id="suspendedDraftsNotice" class="drafts-notice hidden" role="status">
+            <span id="suspendedDraftsMessage"></span>
+            <button id="restorePreviousDraftButton" class="secondary compact" type="button">חזור לטיוטה הקודמת</button>
+          </div>
+
+          <label for="groupName">שם הכרטיס</label>
+          <input id="groupName" type="text" maxlength="80" placeholder="לדוגמה: הלכות ברכות"
+            aria-describedby="groupNameError" required>
+          <p id="groupNameError" class="inline-field-error hidden" role="alert"></p>
+
+          <label for="bookNameInput">הוספת ספר לפי שם</label>
+          <div class="book-name-actions">
+            <input id="bookNameInput" type="text" maxlength="160" placeholder="לדוגמה: משנה ברורה"
+              role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions"
+              aria-haspopup="listbox" aria-expanded="false">
+            <button id="searchBookButton" class="secondary" type="button">חפש ספר</button>
+            <div id="bookSuggestions" class="book-suggestions hidden" role="listbox"></div>
+          </div>
+          <span class="hint">לאחר החיפוש תוצג תחילת הספר כדי לוודא שזה הספר המבוקש.</span>
+
+          <label for="linksInput">קישורי אוצריא</label>
+          <textarea id="linksInput" rows="3" dir="ltr"
+            placeholder="otzaria://open/book/1?index=25&#10;otzaria://open/pdf/183?index=36"></textarea>
+
+          <div class="link-actions">
+            <button id="parseLinksButton" class="secondary" type="button">הוסף מהקישורים</button>
+            <span class="hint">אפשר להדביק קישור אחד או כמה קישורים, כל אחד בשורה נפרדת.</span>
+          </div>
+
+          <div class="section-heading">
+            <h3>הספרים בכרטיס</h3>
+            <span id="booksCount" class="count-badge">0</span>
+          </div>
+
+          <div id="booksEditor" class="books-editor"></div>
+
+          <button id="advancedCardOptionsButton" class="secondary advanced-options-toggle"
+            type="button" aria-expanded="false" aria-controls="advancedCardOptions">
+            אפשרויות נוספות
+          </button>
+          <div id="advancedCardOptions" class="advanced-card-options hidden">
+            <section class="card-layout-rules" aria-labelledby="cardLayoutRulesTitle">
+              <div class="card-layout-rules-intro">
+                <div>
+                  <h3 id="cardLayoutRulesTitle">איך לפתוח את ספרי הכרטיס?</h3>
+                  <p class="hint">הוסף קבוצות ובחר לפי שם אילו ספרים ייפתחו יחד ואיך.</p>
+                </div>
+                <button id="addCardLayoutRuleButton" class="secondary" type="button">+ הוסף קבוצה</button>
+              </div>
+              <div id="cardLayoutRules" class="card-layout-rules-list" aria-live="polite"></div>
+              <div id="cardLayoutRulesEmpty" class="card-layout-rules-empty">
+                <strong>אין קבוצות פתיחה</strong>
+                <span>ללא הגדרה, הספרים ייפתחו בחלוניות גדולות לפי סדר הכרטיס.</span>
+              </div>
+            </section>
+
+            <label class="group-conflict-default" for="groupConflictDefault">
+              כשספר כבר פתוח במיקום אחר
+              <select id="groupConflictDefault">
+                <option value="ask">שאל אותי</option>
+                <option value="skip">השאר במקום הנוכחי</option>
+                <option value="move">העבר למיקום שבכרטיס</option>
+                <option value="reopen">פתח מחדש</option>
+              </select>
+              <span class="hint">הבחירה נשמרת לכרטיס זה. „שאל אותי” תציג את חלונית הבחירה בכל פתיחה.</span>
+            </label>
+          </div>
+<div class="dialog-actions">
+            <button id="deleteGroupButton" class="danger secondary hidden" type="button">מחק כרטיס</button>
+            <span class="spacer"></span>
+            <button id="cancelButton" class="secondary" type="button">ביטול</button>
+            <button id="saveGroupButton" class="primary" type="submit">שמור</button>
+          </div>
+        </form>
+      </dialog>
+
+      <template id="bookCardTemplate">
+        <article class="book-card" draggable="true">
+          <button class="drag-handle icon-button" type="button" tabindex="-1" aria-label="גרור לשינוי הסדר" title="גרור לשינוי הסדר">⋮⋮</button>
+          <div class="book-info">
+            <div class="book-title"></div>
+            <div class="book-details"></div>
+            <code class="book-url"></code>
+          </div>
+
+          <div class="book-controls">
+            <div class="book-order-actions" aria-label="שינוי סדר הספר">
+              <button class="move-book-up icon-button" type="button" aria-label="העבר את הספר למעלה" title="העבר למעלה">↑</button>
+              <button class="move-book-down icon-button" type="button" aria-label="העבר את הספר למטה" title="העבר למטה">↓</button>
+            </div>
+            <label class="position-mode-control">
+              <span>אופן פתיחה</span>
+              <select class="position-mode-select">
+                <option value="fixed">מיקום קבוע</option>
+                <option value="last">המקום האחרון</option>
+              </select>
+            </label>
+            <div class="fixed-position-control positions-control">
+              <span class="positions-label">מיקום</span>
+              <div class="position-inputs"></div>
+            </div>
+            <button class="duplicate-book-position icon-button" type="button"
+              aria-label="הוסף מיקום נוסף לאותו ספר"
+              title="הוסף מיקום נוסף לאותו ספר">+</button>
+            <button class="remove-book icon-button" type="button"
+              aria-label="מחק את כל המבואות של הספר"
+              title="מחק את כל המבואות של הספר">×</button>
+          </div>
+        </article>
+      </template>
+
+      <dialog id="studyLinksImportDialog" class="card-selection-dialog">
+        <form method="dialog" class="hidden-cards-dialog-form">
+          <div class="dialog-header">
+            <h2>ייבוא כרטיסים משערי תורה</h2>
+          </div>
+          <p id="studyLinksImportHelp" class="hidden-cards-dialog-help"></p>
+          <div id="studyLinksImportGrid" class="hidden-cards-grid" role="group" aria-label="כרטיסים לייבוא"></div>
+          <div class="dialog-actions">
+            <button id="studyLinksImportCancel" class="secondary" type="button">ביטול</button>
+            <button id="studyLinksImportAccept" class="primary" type="button">ייבא</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="deleteCardConfirmDialog" class="system-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2>מחיקת כרטיס</h2>
+          <p id="deleteCardConfirmMessage"></p>
+          <div class="system-dialog-actions">
+            <button id="deleteCardConfirmCancel" class="secondary" type="button">ביטול</button>
+            <button id="deleteCardConfirmAccept" class="danger secondary" type="button">מחק כרטיס</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="pendingLinksDialog" class="system-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2 id="pendingInputTitle">יש קישורים שטרם נוספו</h2>
+          <p id="pendingInputMessage">בתיבת הקישורים נשארו קישורים שלא נוספו לרשימת הספרים.
+    לחץ על “הוסף מהקישורים” ולאחר מכן שמור שוב.</p>
+          <div class="system-dialog-actions">
+            <button id="pendingLinksOkButton" class="primary" type="button">אישור</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="emptyCardDialog" class="system-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2>הכרטיס ריק</h2>
+          <p id="emptyCardMessage"></p>
+          <div class="system-dialog-actions">
+            <button id="emptyCardContinueButton" class="secondary" type="button">המשך בעריכה</button>
+            <button id="emptyCardDeleteButton" class="danger secondary" type="button">מחק את הכרטיס</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="groupNameConflictDialog" class="system-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2>כרטיס בשם זה כבר קיים</h2>
+          <p id="groupNameConflictMessage"></p>
+          <label for="groupNameConflictInput">שם אחר לכרטיס</label>
+          <input id="groupNameConflictInput" type="text" maxlength="80" autocomplete="off">
+          <p id="groupNameConflictError" class="dialog-field-error hidden" role="alert"></p>
+          <div class="system-dialog-actions">
+            <button id="groupNameConflictCancel" class="secondary" type="button">ביטול</button>
+            <button id="groupNameConflictKeep" class="secondary" type="button">צור באותו שם</button>
+            <button id="groupNameConflictRename" class="primary" type="button">צור בשם האחר</button>
+          </div>
+        </form>
+      </dialog>
+
+
+      <dialog id="toolbarCardDialog" class="system-dialog book-preview-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2>הוספה לכרטיס קיים</h2>
+          <p id="toolbarBookDetails"></p>
+          <label for="toolbarCardSearch">חיפוש כרטיס</label>
+          <input id="toolbarCardSearch" type="search" autocomplete="off"
+            placeholder="הקלד שם כרטיס…"
+            role="combobox" aria-autocomplete="list"
+            aria-controls="toolbarCardList" aria-haspopup="listbox"
+            aria-expanded="false">
+          <div id="toolbarCardList" class="choice-list toolbar-card-list" role="listbox"></div>
+          <p id="toolbarCardEmpty" class="search-empty hidden">לא נמצאו כרטיסים מתאימים.</p>
+          <div class="system-dialog-actions">
+            <button id="toolbarCardCancel" class="secondary" type="button">ביטול</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="bookPreviewDialog" class="system-dialog book-preview-dialog">
+        <form method="dialog" class="system-dialog-content">
+          <h2>האם התכוונת לספר זה?</h2>
+          <div id="previewBookTitle" class="preview-book-title"></div>
+          <div id="previewBookDetails" class="preview-book-details"></div>
+          <div id="previewBookContent" class="preview-book-content"></div>
+          <label id="previewTocLabel" for="previewTocSelect" class="hidden">פתיחה במיקום</label>
+          <select id="previewTocSelect" class="hidden"></select>
+          <div class="system-dialog-actions">
+            <button id="previewCancelButton" class="secondary" type="button">ביטול</button>
+            <button id="previewNextButton" class="secondary" type="button">לא, הצג הבא</button>
+            <button id="previewAddButton" class="primary" type="button">כן, הוסף</button>
+          </div>
+        </form>
+      </dialog>
+
+
+    <script>
+      // Ask the embedded page for native keyboard focus as early as possible.
+      // In desktop WebViews an element may be document.activeElement while the
+      // WebView itself still does not own keyboard focus, so call window.focus()
+      // before focusing the input.
+      (function () {
+        function earlyBookHomeFocus() {
+          try { window.focus(); } catch (_) {}
+          var field = document.getElementById('book-search');
+          if (!field || field.disabled) return;
+          try { field.focus({ preventScroll: true }); } catch (_) { try { field.focus(); } catch (_) {} }
+        }
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', earlyBookHomeFocus, { once: true });
+        } else {
+          earlyBookHomeFocus();
+        }
+        window.addEventListener('load', earlyBookHomeFocus, { once: true });
+        window.addEventListener('pageshow', earlyBookHomeFocus);
+      })();
+    </script>
+    <script src="assets/plugin-icons.js"></script>
+    <script src="i18n.js"></script>
+    <script src="script.js"></script>
+  </body>
+</html>
