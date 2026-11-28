@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "book-home",
+  "name": "דף הבית",
+  "version": "0.1.5",
+  "stability": "beta",
+  "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וזיהוי תמונות תוספים משופר",
+  "author": "shishko",
+  "entrypoint": "index.html",
+  "minAppVersion": "0.9.98",
+  "sdkVersion": "1.x",
+  "permissions": [
+    "library.books.read",
+    "library.content.read",
+    "reader.open",
+    "reader.toolbar",
+    "history.read",
+    "search.fulltext.read",
+    "network.access",
+    "app.startup_contributions",
+    "navigation.write",
+    "plugin.open_other",
+    "events.subscribe:reader.current_book_changed",
+    "events.subscribe:settings.changed",
+    "app.info.read",
+    "ui.feedback",
+    "events.subscribe:plugin.permissions_changed",
+    "events.subscribe:theme.changed"
+  ],
+  "network": {
+    "enabled": true,
+    "allowlist": [
+      "https://otzaria.org"
+    ]
+  },
+  "contributes": {
+    "toolTab": {
+      "title": "דף הבית",
+      "order": 900,
+      "allowOrderBeforeBuiltIns": false,
+      "defaultPinned": true,
+      "iconName": "home_24_regular"
+    },
+    "startup": {
+      "toolbarItems": [
+        {
+          "id": "book-home-add-to-card",
+          "type": "menu",
+          "title": "הוסף לכרטיס בדף הבית",
+          "icon": "gift_card_add_24_regular",
+          "contexts": [
+            "reader-text",
+            "reader-pdf"
+          ],
+          "children": [
+            {
+              "id": "book-home-add-existing-card",
+              "title": "הוסף לכרטיס קיים…",
+              "openPlugin": true
+            },
+            {
+              "id": "book-home-create-card-from-book",
+              "title": "צור כרטיס חדש מהספר הזה…",
+              "openPlugin": true
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
