@@ -50,6 +50,53 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  publish:
+    name: Publish installable plugin
+    needs: [deterministic, browser]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.deterministic.result == 'success' &&
+        (needs.browser.result == 'success' || needs.browser.result == 'skipped') &&
+        github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: book-home-0.1.5
+          path: dist
+      - name: Verify downloaded installation package
+        working-directory: dist
+        run: |
+          sha256sum --check --strict book-home-0.1.5.sha256
+          python3 ../scripts/package.py --verify book-home-0.1.5.otzplugin
+      - name: Publish direct plugin download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_RELEASE_TAG: book-home-0.1.5-build-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          printf 'גרסה 0.1.5 — להתקנה באוצריא הורידו את book-home-0.1.5.otzplugin מתוך Assets.\n\nמקור: %s\nבנייה: %s/%s/actions/runs/%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/book-home-release-notes.md"
+          gh release create "$PLUGIN_RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "book-home 0.1.5 (build $GITHUB_RUN_NUMBER)" \
+            --notes-file "$RUNNER_TEMP/book-home-release-notes.md" \
+            --prerelease \
+            dist/book-home-0.1.5.otzplugin \
+            dist/book-home-0.1.5.sha256
+          printf '### הורדת התוסף\n\n[book-home-0.1.5.otzplugin](%s/%s/releases/download/%s/book-home-0.1.5.otzplugin)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PLUGIN_RELEASE_TAG" \
+            >> "$GITHUB_STEP_SUMMARY"
+
   browser:
     if: github.event_name == 'workflow_dispatch' && inputs.browser
     runs-on: ubuntu-latest

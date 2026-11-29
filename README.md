@@ -10,9 +10,11 @@
 
 ## התקנה
 
-הורידו את [`book-home-0.1.5.otzplugin`](book-home-0.1.5.otzplugin) והתקינו דרך מנגנון התוספים של אוצריא.
+פתחו את [הבניות להורדה ב־Releases](https://github.com/shishkoM/otzaria-book-home/releases), הורידו את **book-home-0.1.5.otzplugin** מתוך **Assets** והתקינו דרך מנגנון התוספים של אוצריא. הקובץ מכיל `manifest.json` בשורש והוא מוכן להתקנה ישירות, ללא חילוץ או שינוי סיומת.
 
-לבנייה מתוך GitHub: פתחו את [Actions](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml), בחרו ריצה שהסתיימה בהצלחה והורידו את הארטיפקט `book-home-0.1.5`. קובץ ה־ZIP מכיל את התוסף שנבנה באותה ריצה ואת קובץ ה־SHA-256 שלו. כל עדכון במאגר מפעיל בנייה, ואפשר להפעילה גם דרך **Run workflow**.
+כל בנייה מוצלחת ב־`main` מפרסמת את קובץ התוסף ואת קובץ ה־SHA-256 שלו ב־Release נפרד, ומוסיפה קישור ישיר לתוסף בסיכום הריצה ב־[Actions](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml). מספר הבנייה מזהה את הריצה בלבד; גרסת התוסף נשארת 0.1.5. אפשר להפעיל בנייה גם דרך **Run workflow**.
+
+בנוסף נשמר הארטיפקט `book-home-0.1.5` ב־Actions. ההורדה שלו היא ZIP חיצוני שמכיל את קובץ התוסף, ולכן אם משתמשים בו יש לחלץ ממנו את ה־`.otzplugin`. אין להתקין את ה־ZIP החיצוני באמצעות שינוי הסיומת שלו: אין בו `manifest.json` בשורש. קובצי **Source code** ב־Releases מיועדים לקוד המקור, ולא להתקנה.
 
 ## מה תוקן ב־0.1.5
 

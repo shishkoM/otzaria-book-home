@@ -26,7 +26,11 @@
       "book-home-0.1.5.sha256"
     ],
     "evidenceScope": "Run-specific completion, source commit and artifact downloads are recorded by GitHub Actions. This record does not assert a GitHub run result.",
-    "checksumNote": "Use the checksum supplied with the downloaded GitHub build. ZIP bytes are guaranteed reproducible within the same Python/zlib environment."
+    "checksumNote": "Use the checksum supplied with the downloaded GitHub build. ZIP bytes are guaranteed reproducible within the same Python/zlib environment.",
+    "releaseDownloadsUrl": "https://github.com/shishkoM/otzaria-book-home/releases",
+    "directPluginAsset": "book-home-0.1.5.otzplugin",
+    "publishing": "Successful main-branch builds publish the verified artifact files as beta Release assets under a unique build tag pinned to the source commit; plugin version remains 0.1.5.",
+    "installation": "Download the .otzplugin asset directly; its manifest.json is at the archive root. Do not install or rename the outer Actions artifact ZIP."
   },
   "runtimeComparison": {
     "archiveEntries": 16,
