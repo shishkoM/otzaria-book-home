@@ -21,7 +21,7 @@ for name in packager.RUNTIME_FILES:
     destination = root / name
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text('known source bytes\\n', encoding='utf-8')
-(root / 'manifest.json').write_text(json.dumps({'id':'book-home','version':'0.1.6','entrypoint':'index.html'}))
+(root / 'manifest.json').write_text(json.dumps({'id':'book-home','version':'0.1.5','entrypoint':'index.html'}))
 (root / 'development-secret.txt').write_text('must not be included')
 first, digest1 = packager.build_package(root)
 first_bytes = first.read_bytes()

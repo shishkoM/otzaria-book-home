@@ -1,4 +1,5 @@
 {
+  "validationProvenance": "Recorded during the prior packaged runtime validation described in prior-validation.json. This report is retained as runtime evidence and does not certify a fresh browser run against the corrected 0.1.5 archive.",
   "platform": "linux",
   "tests": [
     "Nested attributes translated; book snippets, preview, queries and names preserved",

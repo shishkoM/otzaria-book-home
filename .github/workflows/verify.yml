@@ -1,4 +1,4 @@
-name: Verify plugin
+name: Build and verify plugin
 
 on:
   push:
@@ -35,9 +35,20 @@ jobs:
       - run: npm run verify:package
       - name: Verify repeated builds are byte-identical
         run: |
-          cp book-home-0.1.6.otzplugin /tmp/book-home-first.otzplugin
+          cp book-home-0.1.5.otzplugin /tmp/book-home-first.otzplugin
           npm run package
-          cmp book-home-0.1.6.otzplugin /tmp/book-home-first.otzplugin
+          cmp book-home-0.1.5.otzplugin /tmp/book-home-first.otzplugin
+      - name: Record package checksum
+        run: sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
+      - name: Upload installable plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: book-home-0.1.5
+          path: |
+            book-home-0.1.5.otzplugin
+            book-home-0.1.5.sha256
+          if-no-files-found: error
+          compression-level: 0
 
   browser:
     if: github.event_name == 'workflow_dispatch' && inputs.browser
@@ -51,7 +62,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run package
-      - run: npm run test:browser -- --package book-home-0.1.6.otzplugin --stress
+      - run: npm run test:browser -- --package book-home-0.1.5.otzplugin --stress
         env:
           HEAP_SNAPSHOTS: 1
       - uses: actions/upload-artifact@v4

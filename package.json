@@ -1,7 +1,7 @@
 {
   "name": "otzaria-book-home",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.5",
   "description": "Offline vanilla-JavaScript home page plugin for Otzaria",
   "scripts": {
     "check": "node --check script.js && node --check i18n.js && node --check diagnostics.js && node --check regex-worker.js",
@@ -9,7 +9,7 @@
     "test:browser": "node scripts/allbrowser.js",
     "test:browser:i18n": "node tests/browser.cjs",
     "package": "python3 scripts/package.py",
-    "verify:package": "python3 scripts/package.py --verify book-home-0.1.6.otzplugin",
+    "verify:package": "python3 scripts/package.py --verify book-home-0.1.5.otzplugin",
     "measure:selection": "node scripts/selection-counts.cjs",
     "measure:runtime": "node tests/runtime-benchmark.cjs"
   },

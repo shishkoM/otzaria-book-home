@@ -2,6 +2,8 @@
 
 This document separates deterministic regression evidence from measurements in a live Otzaria WebView. Operation counts are not CPU time, JS heap is not total application memory, and a passing mock-SDK test does not establish compatibility with every host version.
 
+The maintained plugin version is **0.1.5**, with all fixes retained, until the user authorizes a change. The original baseline and the updated package have the same version string: identify comparisons by source commit and package SHA-256. The full regression and Chromium results below were recorded before this metadata-only version correction; the previous 0.1.6 validation artifact is superseded, and its browser results have not been relabeled as a new 0.1.5 run. The corrected 0.1.5 package was rebuilt and source-verified separately. Exact package provenance and the GitHub build/download workflow are in [issue-1-verification.md](issue-1-verification.md).
+
 ## Reproducible selection baseline
 
 Baseline: [`36b4cd48fafa9cf48dc720062e5d62acf658cb52`](https://github.com/shishkoM/otzaria-book-home/commit/36b4cd48fafa9cf48dc720062e5d62acf658cb52), version 0.1.5. `tests/fixtures/selection-before.js` preserves its selection functions. The comparison evaluates these functions and the current production functions against the same small DOM fixture.
@@ -90,7 +92,7 @@ The slice budget cannot preempt one expensive DOM operation and is a scheduling 
 npx playwright install chromium
 HEAP_SNAPSHOTS=1 npm run test:browser
 npm run package
-HEAP_SNAPSHOTS=1 npm run test:browser -- --package book-home-0.1.6.otzplugin --stress
+HEAP_SNAPSHOTS=1 npm run test:browser -- --package book-home-0.1.5.otzplugin --stress
 ```
 
 `tests/browser.cjs` checks nested attributes, protected book/user text, dynamic language restoration, absence of translation self-loops, and 50 English create/remove cycles with 100 translated rows per cycle. It uses `WeakRef` and explicit test-only GC to check that removed translated subtree roots become unreachable. It records JS heap measurements and optional snapshots. A separate diagnostics check verifies cancellation semantics and absence of private payloads in snapshots. The generated report is `artifacts/browser-verification.json`.

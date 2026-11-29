@@ -1,4 +1,6 @@
 {
+  "artifactStatus": "superseded-by-user-version-correction",
+  "provenanceNote": "Historical packaged-browser run for the exact 0.1.6 archive named below. Runtime scripts are retained in the corrected 0.1.5 package, but this report is not a fresh run against that package.",
   "kind": "browser integration with SDK doubles; not live Otzaria",
   "package": "book-home-0.1.6.otzplugin",
   "suites": [

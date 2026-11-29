@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "book-home",
   "name": "דף הבית",
-  "version": "0.1.6",
+  "version": "0.1.5",
   "stability": "beta",
   "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וזיהוי תמונות תוספים משופר",
   "author": "shishko",

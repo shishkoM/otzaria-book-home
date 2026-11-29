@@ -1,0 +1,37 @@
+{
+  "version": "0.1.5",
+  "date": "2026-11-29",
+  "versionPolicy": "Keep 0.1.5 until the user explicitly authorizes a version change; retain all Issue #1 fixes.",
+  "package": "book-home-0.1.5.otzplugin",
+  "sha256": "9756b633a64ad23a9f5391c9d4906f796f6340ebd11148293874c82f1fcae431",
+  "sha256Scope": "Locally rebuilt and source-verified package after the version metadata correction.",
+  "bytes": 147587,
+  "runtimeFiles": 16,
+  "checks": {
+    "localBuild": "completed",
+    "sourceArchiveMatch": "passed",
+    "packagingRegression": "passed"
+  },
+  "retainedRuntimeValidation": {
+    "record": "prior-validation.json",
+    "runtimeScriptsChangedByVersionCorrection": false,
+    "freshPackagedBrowserRun": false,
+    "reason": "Only manifest version metadata changed in the runtime package; prior regression and Chromium evidence remains explicitly historical."
+  },
+  "githubBuild": {
+    "workflowUrl": "https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml",
+    "artifactName": "book-home-0.1.5",
+    "artifactFiles": [
+      "book-home-0.1.5.otzplugin",
+      "book-home-0.1.5.sha256"
+    ],
+    "evidenceScope": "Run-specific completion, source commit and artifact downloads are recorded by GitHub Actions. This record does not assert a GitHub run result.",
+    "checksumNote": "Use the checksum supplied with the downloaded GitHub build. ZIP bytes are guaranteed reproducible within the same Python/zlib environment."
+  },
+  "runtimeComparison": {
+    "archiveEntries": 16,
+    "byteIdenticalNonManifestFiles": 15,
+    "manifestOnlyDifference": "version: 0.1.6 to 0.1.5",
+    "minAppVersionChanged": false
+  }
+}

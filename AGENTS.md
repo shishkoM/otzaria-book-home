@@ -1,0 +1,5 @@
+# Repository instructions
+
+- Keep the plugin version at **0.1.5** until the user explicitly requests a different version. Do not increment it automatically for fixes or builds.
+- Preserve the completed Issue #1 fixes when changing release metadata or packaging.
+- Keep `manifest.json`, `package.json`, `package-lock.json`, package filenames and current build/download instructions consistent with the approved version.

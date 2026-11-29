@@ -1,4 +1,6 @@
 {
+  "artifactStatus": "superseded-by-user-version-correction",
+  "provenanceNote": "Historical validation of the 0.1.6 artifact. The user requires version 0.1.5 with all fixes retained; these results and this hash have not been relabeled as a new 0.1.5 packaged-browser run.",
   "version": "0.1.6",
   "date": "2026-11-29",
   "runtimeSourceCommit": "8e67940071819445b1f958f252daff01b785b4d1",

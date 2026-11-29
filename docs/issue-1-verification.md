@@ -11,12 +11,22 @@ Source issue: [Y-PLONI's performance review](https://github.com/shishkoM/otzaria
 - `HomeDiagnostics`: opt-in in-memory aggregates without book/query/user content. Detailed scope and measurement limits are in [performance.md](performance.md).
 - GitHub Actions runs syntax, regression, operation-count and reproducible-package checks; the dedicated browser job is available through manual dispatch.
 
-## Release verification (2026-11-29)
+## Current package: version 0.1.5 (2026-11-29)
 
-The release is **0.1.6**, built from runtime source at commit [`8e67940`](https://github.com/shishkoM/otzaria-book-home/commit/8e67940071819445b1f958f252daff01b785b4d1). The archive contains 16 runtime files and is 147,587 bytes. SHA-256: `b3b0131b6688e0eb87fbbac2393044df08126e53959a0642e66dbd814d1c21e9`. The archive was verified against the working source and a second build was byte-identical in the same Python/zlib environment. [Release record](verification/release-0.1.6.json).
+The maintained version is **0.1.5**, with all Issue #1 fixes retained. It must remain 0.1.5 until the user explicitly authorizes a version change. The original baseline and the updated package therefore share a version string; source commits and package checksums distinguish them.
+
+The corrected `book-home-0.1.5.otzplugin` was rebuilt locally, verified against the source, and passed the packaging regression check. It contains 16 runtime files and is 147,587 bytes. Its local SHA-256 is `9756b633a64ad23a9f5391c9d4906f796f6340ebd11148293874c82f1fcae431`. A direct archive comparison confirmed the same 16 entries and byte-identical contents for all 15 non-manifest files. The manifest JSON differs only in `version`; `minAppVersion` and all fixes remain unchanged. [Current build record](verification/current-build.json).
+
+The [GitHub build workflow](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml) builds and verifies the maintained version and publishes the **book-home-0.1.5** download artifact containing `book-home-0.1.5.otzplugin` and `book-home-0.1.5.sha256`. GitHub records each run's source commit, completion status and download. Use the checksum accompanying that download; this repository record describes the local package verification and does not claim a GitHub run has already completed.
+
+## Retained runtime validation before the version correction
+
+The following checks were recorded on 2026-11-29 before the user corrected the version. They used the now-superseded **0.1.6 validation artifact**, built from runtime source at commit [`8e67940`](https://github.com/shishkoM/otzaria-book-home/commit/8e67940071819445b1f958f252daff01b785b4d1). That historical archive had SHA-256 `b3b0131b6688e0eb87fbbac2393044df08126e53959a0642e66dbd814d1c21e9`, contained 16 files, and was 147,587 bytes. Its source match and byte-identical repeat build were verified in the same Python/zlib environment. [Prior validation record](verification/prior-validation.json).
+
+These results remain evidence for the unchanged runtime code. **They are not relabeled as a fresh Chromium run against the corrected 0.1.5 package.** The metadata-only correction did not trigger another browser run.
 
 - All **78 regression tests passed** under Node 24.22.3, with no failed, cancelled or skipped tests. These exercise production code with controlled SDK/DOM doubles, including jsdom mutation behavior; they are not live host measurements.
-- All **four browser suites passed on files extracted from this exact archive**, using Linux Chromium 152.0.7977.0 and SDK doubles. The aggregate report records the archive hash. [Packaged-suite results](verification/package-browser.json).
+- All **four browser suites passed on files extracted from that exact historical archive**, using Linux Chromium 152.0.7977.0 and SDK doubles. The aggregate report records the archive hash. [Historical packaged-suite results](verification/package-browser.json).
 - All 50 tracked translated subtree roots were collected after 50 create/remove cycles of 100 rows each. [Recorded browser report](verification/i18n-browser.json).
 - JS heap in that instrumented test was 2,047,540 bytes before and 2,225,752 bytes after. This includes the debugger and test driver; it is not evidence of reduced total RAM. The direct lifetime assertion establishes that the removed translated roots were released.
 - The small selection comparison recorded 2,200→400 construction attribute writes and 400→2 writes for ArrowDown. [Recorded operation counts](verification/selection-counts.json).
