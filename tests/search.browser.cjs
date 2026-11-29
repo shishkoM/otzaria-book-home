@@ -124,11 +124,19 @@ const server = http.createServer((req,res)=>{
   assert.match(await page.locator('.content-result-ref').textContent(),/שורה 1/);
   await page.click('#content-search-quick-reset');
   await page.waitForFunction(()=>document.querySelector('#content-search-quick-regex').getAttribute('aria-pressed')==='false'&&document.querySelectorAll('.content-result').length===100);
+  // A hidden invalid number used to block requestSubmit via native form
+  // validation. The actual Enter event must submit sanitized settings.
+  await page.evaluate(()=>{document.querySelector('#content-limit').value='999.5';});
+  await page.fill('#content-search','שלום');await page.locator('#content-search').press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.method==='search.query'&&c.payload.query==='שלום'));
+  const valid=await page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').at(-1).payload);
+  assert.equal(valid.limit,200);
+  await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false');
   await page.screenshot({path:path.join(artifacts,'search-ui.png'),fullPage:true});
   assert.deepEqual(errors,[]);
   const report={browser:browser.version(),suite:'packaged-page-search',sourceRoot:path.basename(root),passed:true,
    scenarios:['10000-hits-demand-pages','max100-live-rows-default','eviction-and-back','keyboard-active-descendant','reader-return','cancel-pending-stream',
-    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','quick-reset-to-unfiltered-search'],diagnostics};
+    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','quick-reset-to-unfiltered-search','enter-with-invalid-hidden-settings'],diagnostics};
   fs.writeFileSync(path.join(artifacts,'search-browser.json'),JSON.stringify(report,null,2)+'\n');
   process.stdout.write(JSON.stringify({suite:report.suite,passed:true,browser:report.browser,scenarios:report.scenarios.length})+'\n');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

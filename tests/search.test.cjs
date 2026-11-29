@@ -16,7 +16,8 @@ window.__searchTest = {
  resetContentSearchRenderQueue, captureContentSearchChunkMeta, emptyContentSearchMeta,
  queueLatestContentStorage, ensureContentSearchReady, readContentSettingsFromForm,
  applyContentSettingsToForm, contentSearchPayload, renderContentBookCounts, uniqueWordPermutations, remapPermutationPayload, resolveCardBooksCanonical, handleComboboxNavigation, syncComboboxActiveOption,
- runRegexFullScanInSelectedBooks, createRegexSearchWorker, freezeContentSearchPayload, isAnyOrderUnsupported,
+ runRegexFullScanInSelectedBooks, createRegexSearchWorker, freezeContentSearchPayload, isAnyOrderUnsupported, normalizeBooks, addUniqueScopeValue,
+ setCards(value, promise = null) { cards = value; cardsLoadPromise = promise; renderContentScope(); },
  get state() { return { operation: contentSearchOperation, sequence: contentSearchSequence,
   meta: contentSearchMeta, queue: contentSearchRenderQueue, waiters: contentSearchRenderWaiters,
   frame: contentSearchRenderFrame, nativeAnyOrderSupported, contentSettingsLoaded }; },
@@ -399,4 +400,68 @@ test('file origin Worker uses a same-origin blob and revokes it on cancellation'
  const owner=h.api.createRegexSearchWorker('שלום',false,op.sequence);
  await owner.ready; assert.equal(received,'blob:null/test');
  owner.cancel(); assert.equal(revoked,1); assert.equal(terminated,1);
+});
+
+test('saved card scope survives loading and missing cards never widen to the library', async t => {
+ const h=setup(t);
+ h.api.applyContentSettingsToForm({scope:{cardId:'wanted'}});
+ assert.equal(h.api.readContentSettingsFromForm().scope.cardId,'wanted');
+ assert.throws(()=>h.api.contentSearchPayload('שלום'),/הכרטיס שנבחר/);
+ h.query('שלום'); await h.api.runContentSearch();
+ assert.equal(h.calls.filter(c=>c.method==='search.query').length,0);
+ assert.match(h.w.document.getElementById('content-search-status').textContent,/הכרטיס שנבחר/);
+});
+
+test('selected card waits for load, searches stable UID, and never writes cards as a side effect', async t => {
+ const gate=deferred();
+ const h=setup(t,{'library.resolveBooks':()=>Promise.resolve([{bookUid:'stable-uid',title:'ספר',type:'text'}])});
+ h.api.setCards([],gate.promise);
+ h.api.applyContentSettingsToForm({scope:{cardId:'wanted'}});
+ h.query('שלום');const running=h.api.runContentSearch();await settle();
+ assert.equal(h.calls.filter(c=>c.method==='search.query').length,0);
+ h.api.setCards([{id:'wanted',name:'כרטיס',books:[{bookUid:'stable-uid',title:'ספר',type:'text'}]}],gate.promise);
+ gate.resolve();await running;
+ const query=h.calls.find(c=>c.method==='search.query');
+ assert.equal(query.payload.books[0].bookUid,'stable-uid');
+ assert.equal(h.calls.filter(c=>c.method==='storage.set'&&c.payload.key==='home_page_cards_v1').length,0);
+});
+
+test('UID-only finder and distinct scope identities are retained',t=>{
+ const h=setup(t);
+ assert.equal(h.api.normalizeBooks([{bookUid:'a',title:'ספר'}]).length,1);
+ h.api.addUniqueScopeValue('books',{bookUid:'a',title:'ספר'});
+ h.api.addUniqueScopeValue('books',{bookUid:'b',title:'ספר'});
+ assert.equal(h.api.contentSearchPayload('שלום').books.length,2);
+ assert.equal(h.api.contentSearchPayload('שלום').books[1].bookUid,'b');
+});
+
+test('invalid numeric form settings cannot block Enter or send fractional parameters', async t => {
+ const h=setup(t);
+ h.api.applyContentSettingsToForm({mode:'advanced',wordMatchMode:'atLeast'});
+ const d=h.w.document;
+ d.getElementById('content-limit').value='1000';
+ d.getElementById('content-word-count').value='2.9';
+ d.getElementById('content-distance').value='5.7';
+ h.query('שלום עולם');
+ assert.equal(d.getElementById('content-search-form').noValidate,true);
+ await h.api.runContentSearch();
+ const p=h.calls.find(c=>c.method==='search.query').payload;
+ assert.equal(p.limit,200);assert.equal(p.wordMatchCount,2);assert.equal(p.distance,5);
+});
+
+test('native Regex uses the selected scope without reading whole books',async t=>{
+ const h=setup(t);
+ h.api.applyContentSettingsToForm({regexEnabled:true,scope:{books:[{bookUid:'selected',title:'ספר'}]}});
+ h.query('שלו[םמ]');await h.api.runContentSearch();
+ const p=h.calls.find(c=>c.method==='search.query').payload;
+ assert.equal(p.regex,true);assert.equal(p.books[0].bookUid,'selected');
+ assert.equal(h.calls.filter(c=>c.method==='library.getBookContent').length,0);
+});
+
+test('external-only selected scope fails explicitly instead of sending a title or broad query',async t=>{
+ const h=setup(t);
+ h.api.applyContentSettingsToForm({scope:{books:[{external:{provider:'hebrewbooks',id:123},title:'ספר'}]}});
+ h.query('שלום');await h.api.runContentSearch();
+ assert.equal(h.calls.filter(c=>c.method==='search.query').length,0);
+ assert.match(h.w.document.getElementById('content-search-status').textContent,/זהות תקפה/);
 });

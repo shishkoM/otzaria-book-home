@@ -775,20 +775,25 @@
     return { handled: true, index: syncComboboxActiveOption(inputElement, container, nextIndex, idPrefix, state) };
   }
 
+  function contentInteger(value, fallback, min, max) {
+    const parsed = String(value ?? '').trim() === '' ? fallback : Number(value);
+    return Math.max(min, Math.min(max, Number.isFinite(parsed) ? Math.trunc(parsed) : fallback));
+  }
+
   function readContentSettingsFromForm() {
     return {
       mode: selectedContentMode,
       wordMatchMode: contentSettingElements.wordMatchMode.value,
-      wordMatchCount: Math.max(1, Number(contentSettingElements.wordMatchCount.value) || 2),
+      wordMatchCount: contentInteger(contentSettingElements.wordMatchCount.value, 2, 1, 30),
       proximityScope: contentSettingElements.proximityScope.value,
-      distance: Math.max(0, Number(contentSettingElements.distance.value) || 0),
+      distance: contentInteger(contentSettingElements.distance.value, 0, 0, selectedContentMode === 'fuzzy' ? contentSearchCapabilities.fuzzyMaxDistance : 30),
       order: contentSettingElements.order.value,
       grouping: contentSettingElements.grouping.value,
       negativeQuery: contentSettingElements.negativeQuery.value.trim(),
       negativeProximityScope: contentSettingElements.negativeProximityScope.value || 'wordDistance',
-      negativeDistance: Math.max(0, Number(contentSettingElements.negativeDistance.value) || 0),
+      negativeDistance: contentInteger(contentSettingElements.negativeDistance.value, 0, 0, 30),
       negativeOptions: { ...contentNegativeGlobalOptions },
-      limit: Math.max(1, Number(contentSettingElements.limit.value) || 100),
+      limit: contentInteger(contentSettingElements.limit.value, 100, 1, Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit)),
       includeBookCounts: contentSettingElements.includeBookCounts.checked === true,
       facets: String(contentSettingElements.facets.value || '').trim(),
       anyOrder: contentAnyOrder.checked === true,
@@ -1027,14 +1032,23 @@
     if (advanced) renderExpertSearchEditors();
   }
 
+  function contentScopeBookKey(book) {
+    const uid = String(book?.bookUid || '').trim();
+    const id = numericBookId(book?.id);
+    const suffix = `:${book?.type || ''}:${book?.source || ''}`;
+    if (uid) return `uid:${uid}`;
+    if (id !== null) return `id:${id}${suffix}`;
+    if (book?.external) return `ext:${JSON.stringify(book.external)}`;
+    return `book:${book?.bookId || ''}${suffix}`;
+  }
+
   function normalizeContentScope(scope) {
     const uniqueStrings = (values) => [...new Set((Array.isArray(values) ? values : [])
       .map((value) => String(value).trim()).filter(Boolean))].slice(0, 100);
     const seenBooks = new Set();
     const books = (Array.isArray(scope?.books) ? scope.books : []).filter((book) => {
       if (!book || (!book.bookUid && numericBookId(book.id) === null && !book.bookId && !book.external)) return false;
-      const id = numericBookId(book.id);
-      const identity = book.bookUid ? `uid:${book.bookUid}` : (id !== null ? `id:${id}:${book.type || ''}:${book.source || ''}` : (book.external ? `ext:${JSON.stringify(book.external)}` : `book:${book.bookId}:${book.type || ''}:${book.source || ''}`));
+      const identity = contentScopeBookKey(book);
       if (seenBooks.has(identity)) return false;
       seenBooks.add(identity);
       return true;
@@ -1052,11 +1066,16 @@
   function addUniqueScopeValue(key, value) {
     contentSettingsChangedFields.add('scope');
     if (key === 'books') {
-      const identity = numericBookId(value.id) !== null ? `id:${numericBookId(value.id)}:${value.type || ''}` : `book:${value.bookId}:${value.type || ''}`;
-      if (!contentScope.books.some((book) => (numericBookId(book.id) !== null ? `id:${numericBookId(book.id)}:${book.type || ''}` : `book:${book.bookId}:${book.type || ''}`) === identity)) {
+      const identity = contentScopeBookKey(value);
+      if (!contentScope.books.some((book) => contentScopeBookKey(book) === identity)) {
+        if (contentScope.books.length >= 100) { contentSearchStatus.textContent = t('ניתן לבחור עד 100 ספרים בסינון ידני.'); return; }
         contentScope.books.push(value);
+        contentScope.cardId = '';
       }
-    } else if (!contentScope[key].includes(value)) contentScope[key].push(value);
+    } else if (!contentScope[key].includes(value)) {
+      if (contentScope[key].length >= 100) { contentSearchStatus.textContent = t('ניתן לבחור עד 100 ערכים בכל סוג סינון.'); return; }
+      contentScope[key].push(value);
+    }
     renderContentScope();
     void saveContentSearchSettings();
   }
@@ -1084,8 +1103,17 @@
     }
     if (selected && cards.some((card) => String(card.id) === selected && card.books.length)) {
       contentScopeCard.value = selected;
+    } else if (selected) {
+      // Storage for cards and search preferences is loaded independently.
+      // Never silently widen a saved card scope while cards are still loading,
+      // or after deletion / a failed load. The user can explicitly clear it.
+      const unavailable = document.createElement('option');
+      unavailable.value = selected;
+      unavailable.textContent = t('הכרטיס שנבחר עדיין אינו זמין');
+      unavailable.disabled = true;
+      contentScopeCard.append(unavailable);
+      contentScopeCard.value = selected;
     } else {
-      contentScope.cardId = '';
       contentScopeCard.value = '';
     }
   }
@@ -1095,7 +1123,7 @@
     renderContentScopeCardOptions();
     const selectedCard = scopedCard();
     const chips = [
-      ...(selectedCard ? [{ label: `כרטיס: ${selectedCard.name}`, remove: () => { contentScope.cardId = ''; } }] : []),
+      ...(contentScope.cardId ? [{ label: selectedCard ? `כרטיס: ${selectedCard.name}` : t('הכרטיס שנבחר עדיין אינו זמין'), remove: () => { contentScope.cardId = ''; } }] : []),
       ...contentScope.books.map((book, index) => ({ label: book.title || book.bookId, remove: () => contentScope.books.splice(index, 1) })),
       ...contentScope.authors.map((author, index) => ({ label: `מחבר: ${author}`, remove: () => contentScope.authors.splice(index, 1) })),
       ...contentScope.categories.map((category, index) => ({ label: category, remove: () => contentScope.categories.splice(index, 1) })),
@@ -1202,10 +1230,10 @@
     merged.negativeProximityScope = contentSearchCapabilities.proximityScopes.includes(merged.negativeProximityScope) ? merged.negativeProximityScope : (contentSearchCapabilities.proximityScopes[0] || 'wordDistance');
     merged.order = contentSearchCapabilities.orders.includes(merged.order) ? merged.order : (contentSearchCapabilities.orders[0] || 'relevance');
     merged.grouping = contentSearchCapabilities.grouping.includes(merged.grouping) ? merged.grouping : (contentSearchCapabilities.grouping[0] || 'none');
-    merged.wordMatchCount = Math.min(30, Math.max(1, Number(merged.wordMatchCount) || 2));
-    merged.distance = Math.min(selectedContentMode === 'fuzzy' ? contentSearchCapabilities.fuzzyMaxDistance : 30, Math.max(0, Number(merged.distance) || 0));
-    merged.negativeDistance = Math.min(30, Math.max(0, Number(merged.negativeDistance) || 0));
-    merged.limit = Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit, Math.max(1, Number(merged.limit) || 100));
+    merged.wordMatchCount = contentInteger(merged.wordMatchCount, 2, 1, 30);
+    merged.distance = contentInteger(merged.distance, 0, 0, selectedContentMode === 'fuzzy' ? contentSearchCapabilities.fuzzyMaxDistance : 30);
+    merged.negativeDistance = contentInteger(merged.negativeDistance, 0, 0, 30);
+    merged.limit = contentInteger(merged.limit, 100, 1, Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit));
     contentSettingElements.wordMatchMode.value = merged.wordMatchMode;
     contentSettingElements.wordMatchCount.value = String(merged.wordMatchCount);
     contentSettingElements.proximityScope.value = merged.proximityScope;
@@ -1499,7 +1527,7 @@
     return queueLatestContentStorage(CONTENT_SEARCH_SETTINGS_KEY, current);
   }
 
-  function contentSearchPayload(query, offset = 0) {
+  function contentSearchPayload(query, offset = 0, resolvedCard = contentSearchOperation?.cardScope) {
     const settings = readContentSettingsFromForm();
     const payload = {
       query,
@@ -1552,8 +1580,11 @@
     }
 
     const cardScope = settings.scope.cardId
-      ? cards.find((card) => String(card.id) === String(settings.scope.cardId))
+      ? (resolvedCard?.id === settings.scope.cardId ? resolvedCard : cards.find((card) => String(card.id) === String(settings.scope.cardId)))
       : null;
+    if (settings.scope.cardId && !cardScope?.books?.length) {
+      throw new Error(t('הכרטיס שנבחר אינו זמין לחיפוש. בחר כרטיס אחר או נקה את הסינון.'));
+    }
     // A selected card is the complete book scope; do not silently OR it with
     // manual book chips left from an earlier scope.
     const scopeBooks = cardScope ? cardScope.books : settings.scope.books;
@@ -1563,14 +1594,26 @@
         // Search the whole book, using the strongest documented search.query identity.
         const id = numericBookId(book.id);
         let scoped;
-        if (id !== null) scoped = { id, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
-        else if (book.bookId) scoped = { bookId: book.bookId, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
-        else scoped = { title: book.title || '' };
+        const uid = String(book.bookUid || '').trim();
+        // Search only by real SDK identity, never substitute an unrelated
+        // title for a UID or external-only reference.
+        if (uid) scoped = { bookUid: uid };
+        else if (id !== null) scoped = { id, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
+        else if (book.bookId && !book.external) scoped = { bookId: String(book.bookId), ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
+        else return null;
         const key = JSON.stringify(scoped);
         if (seenScopeBooks.has(key)) return null;
         seenScopeBooks.add(key);
         return scoped;
-      }).filter((book) => book && (book.id != null || book.bookId || book.title));
+      }).filter(Boolean);
+      if (!payload.books.length) {
+        throw new Error(t('בסינון שנבחר אין ספרים עם זהות תקפה לחיפוש. לא בוצע חיפוש בכל הספרייה.'));
+      }
+      // Mixing unsearchable identities with valid ones must be visible, not
+      // silently widen the scope or select a same-title external book.
+      if (scopeBooks.some((book) => !String(book.bookUid || '').trim() && numericBookId(book.id) === null && (!book.bookId || book.external))) {
+        throw new Error(t('חלק מהספרים בסינון אינם נתמכים בחיפוש. הסר אותם מהסינון ונסה שוב.'));
+      }
     }
     if (settings.scope.authors.length) payload.authors = settings.scope.authors;
     if (settings.scope.categories.length) payload.categories = settings.scope.categories;
@@ -1634,9 +1677,9 @@
     }
     contentNativeSearchButton.disabled = true;
     try {
-      await refreshSelectedCardScopeIdentity();
+      const cardScope = await refreshSelectedCardScopeIdentity();
       const settings = readContentSettingsFromForm();
-      const payload = nativeContentSearchHandoff(rawQuery, contentSearchPayload(rawQuery, 0), settings);
+      const payload = nativeContentSearchHandoff(rawQuery, contentSearchPayload(rawQuery, 0, cardScope), settings);
       const response = await window.Otzaria.call('reader.openSearchTab', payload);
       if (unwrapHostResponse(response) === false) throw new Error('reader.openSearchTab returned false');
       contentSearchStatus.textContent = settings.regexEnabled
@@ -1756,7 +1799,8 @@
   function renderContentSearchMeta() {
     renderContentBookCounts();
     const summary = contentSearchSummaryText();
-    if (summary) contentSearchStatus.textContent = summary;
+    const notice = contentSearchOperation?.notice;
+    if (summary || notice) contentSearchStatus.textContent = [summary, notice].filter(Boolean).join(' · ');
     updateContentSearchPagination();
   }
 
@@ -1927,20 +1971,20 @@
 
   async function refreshSelectedCardScopeIdentity(sequence) {
     const selectedId = String(contentScope.cardId || '').trim();
-    if (!selectedId) return;
-    const cardIndex = cards.findIndex((card) => String(card.id) === selectedId);
-    if (cardIndex < 0 || !cards[cardIndex]?.books?.length) return;
-    const before = cards[cardIndex].books;
-    const resolved = await resolveCardBooksCanonical(before, { isCurrent: () => sequence == null || isCurrentContentSearch(sequence) });
-    if (sequence != null && sequence !== contentSearchSequence) return;
-    if (cards[cardIndex]?.books !== before || String(cards[cardIndex]?.id) !== selectedId) return;
-    if (JSON.stringify(resolved) === JSON.stringify(before)) return;
-    cards[cardIndex] = { ...cards[cardIndex], books: resolved, updatedAt: new Date().toISOString() };
-    renderCards();
-    renderContentScope();
-    try { await saveCards(); } catch (error) {
-      console.warn('[home-page] Canonical card-scope identities could not be persisted', error);
+    if (!selectedId) return null;
+    const current = () => (sequence == null || isCurrentContentSearch(sequence)) && contentScope.cardId === selectedId;
+    if (cardsLoadPromise) {
+      if (sequence == null) await cardsLoadPromise;
+      else await awaitContentSearchTask(cardsLoadPromise, sequence);
     }
+    if (!current()) return null;
+    const card = cards.find((item) => String(item.id) === selectedId);
+    if (!card?.books?.length) throw new Error(t('הכרטיס שנבחר אינו זמין לחיפוש. בחר כרטיס אחר או נקה את הסינון.'));
+    // Resolve only for this search. Searching must not edit the user's cards,
+    // touch timestamps, rebuild the homepage or wait for storage writes.
+    const before = card.books;
+    const resolved = await resolveCardBooksCanonical(before, { isCurrent: current });
+    return current() ? { id: selectedId, books: resolved } : null;
   }
 
   function isCurrentContentSearch(sequence) {
@@ -2157,11 +2201,16 @@
     if (!isCurrentContentSearch(sequence)) return;
     contentSearchEffectiveQuery = query;
     contentSearchOperation.query = query;
-    contentSearchBasePayload = freezeContentSearchPayload(contentSearchPayload(query));
+    const corrected = { ...contentSearchOperation.basePayload, query };
+    // Preserve the original request's scope and options. Per-word settings
+    // belong to the original text and must not be applied to corrected words.
+    for (const key of ['wordOptions', 'alternativeWords', 'customSpacing']) delete corrected[key];
+    contentSearchBasePayload = freezeContentSearchPayload(corrected);
     contentSearchOperation.basePayload = contentSearchBasePayload;
     contentSearchOperation.pages.clear();
     contentSearchOperation.fingerprints.clear();
     contentSearchOperation.expectedTotal = null;
+    contentSearchOperation.expectedIndexVersion = null;
     await fetchContentSearchPage(0, sequence);
   }
 
@@ -2446,8 +2495,8 @@
     return [...new Set(words.filter((word) => !ignored.has(word.toLowerCase())))].sort((a, b) => b.length - a.length).slice(0, 30);
   }
 
-  async function runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started) {
-    const selectedCard = settings.scope.cardId ? cards.find((card) => String(card.id) === String(settings.scope.cardId)) : null;
+  async function runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started, resolvedCard = null) {
+    const selectedCard = settings.scope.cardId ? (resolvedCard?.id === settings.scope.cardId ? resolvedCard : cards.find((card) => String(card.id) === String(settings.scope.cardId))) : null;
     const selectedBooks = selectedCard ? selectedCard.books : settings.scope.books;
     if (!Array.isArray(selectedBooks) || !selectedBooks.length) return null;
     // Different scope types combine with AND in the host. A direct book-content
@@ -2519,13 +2568,12 @@
   }
 
   function nativeRegexPayload(query, settings) {
-    const expression = regexExpression(query);
+    const expression = query;
     const wrapped = `/${expression}/`;
     // The native index is not a general JavaScript Regex evaluator. Preserve
-    // explicit case-sensitive searches, JS lookarounds/backreferences, and
-    // selected-book full-text semantics in the local worker.
-    const selectedBooks = settings.scope.cardId || settings.scope.books.length;
-    if (selectedBooks || settings.regexCaseSensitive ||
+    // explicit case-sensitive searches and JS lookarounds/backreferences
+    // in the local worker. Indexed Regex also supports selected books.
+    if (settings.regexCaseSensitive ||
         wrapped.length > 300 || !expression ||
         /[A-Za-z]/.test(expression.replace(/\\[sdwSDWnrtbfv]/g, '')) ||
         /\(\?(?:[=!]|<[=!])|\\[1-9]/.test(expression) ||
@@ -2598,7 +2646,7 @@
       worker = createRegexSearchWorker(query, settings.regexCaseSensitive, sequence);
       await worker.ready;
       if (!isCurrentContentSearch(sequence)) return true;
-      const scanned = await runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started);
+      const scanned = await runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started, operation.cardScope);
       if (!isCurrentContentSearch(sequence)) return true;
       if (scanned !== null) {
         await presentLocalContentResults(scanned.found, sequence, {
@@ -2682,7 +2730,7 @@
         if (isCurrentContentSearch(sequence)) rememberContentSearch(query);
       });
       void saveContentSearchSettings();
-      await refreshSelectedCardScopeIdentity(sequence);
+      operation.cardScope = await refreshSelectedCardScopeIdentity(sequence);
       if (!isCurrentContentSearch(sequence)) return;
       if (contentRegexEnabled.checked) { await runRegexContentSearch(query, sequence); return; }
       if (contentAnyOrder.checked && await runAnyOrderContentSearch(query, sequence)) return;
@@ -2709,6 +2757,8 @@
     } catch (error) {
       if (!isCurrentContentSearch(sequence)) return;
       const partialCount = operation.pageResults.length;
+      if (partialCount) await waitForContentSearchRender(sequence);
+      if (!isCurrentContentSearch(sequence)) return;
       contentSearchMeta.truncated = partialCount > 0;
       contentSearchStatus.textContent = partialCount
         ? `התקבלו ${partialCount} תוצאות חלקיות; החיפוש הופסק לפני השלמתו.`
@@ -3378,7 +3428,8 @@
         cardsStatus.textContent === 'כל הכרטיסים מוסתרים מדף הבית וזמינים בחיפוש.') {
       cardsStatus.textContent = visibleCards.length ? '' : (cards.length ? 'כל הכרטיסים מוסתרים מדף הבית וזמינים בחיפוש.' : 'עדיין אין כרטיסים.');
     }
-    renderContentScopeCardOptions();
+    renderContentScope();
+    updateContentSearchQuickState();
     updateShowHiddenCardMenuItem();
   }
 
@@ -7946,7 +7997,7 @@
     if (!Array.isArray(value)) return [];
     return value.filter((book) => {
       return book &&
-        (book.bookId || numericBookId(book.id) !== null || book.external) &&
+        (book.bookUid || book.bookId || numericBookId(book.id) !== null || book.external) &&
         typeof book.title === 'string';
     });
   }
@@ -8975,6 +9026,9 @@
     element.addEventListener('input', () => { contentSettingsChangedFields.add(field); });
     element.addEventListener('change', () => {
       contentSettingsChangedFields.add(field);
+      if (['wordMatchCount', 'distance', 'negativeDistance', 'limit'].includes(field)) {
+        element.value = String(readContentSettingsFromForm()[field]);
+      }
       updateContentSettingsAvailability();
       void saveContentSearchSettings();
     });
