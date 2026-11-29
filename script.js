@@ -541,6 +541,8 @@
   let lastClosedHistoryRefresh = 0;
   let openTabsSignature = null;
   let closedBooksMonitorTimer = null;
+  let closedBooksMonitorGeneration = 0;
+  let closedBooksMonitorRunning = false;
   let closedHistoryRenderKey = '';
   let closedHistoryBooks = [];
   let closedHistoryVisibleLimit = 10;
@@ -1804,19 +1806,32 @@
   }
 
   async function collectSearchQueryPage(payload, sequence) {
+    if (sequence !== contentSearchSequence) return [];
     const iterable = window.Otzaria.call('search.query', payload);
     if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
       throw new Error('search.query stream is unavailable');
     }
     const iterator = iterable[Symbol.asyncIterator]();
+    activeContentIterator = iterator;
     const found = [];
-    while (true) {
-      const step = await iterator.next();
-      if (step.done || sequence !== contentSearchSequence) break;
-      const chunk = step.value || {};
-      if (Array.isArray(chunk.results)) found.push(...chunk.results);
+    let completed = false;
+    try {
+      while (sequence === contentSearchSequence) {
+        const step = await iterator.next();
+        if (step.done) { completed = true; break; }
+        if (sequence !== contentSearchSequence) break;
+        const chunk = step.value || {};
+        if (Array.isArray(chunk.results)) found.push(...chunk.results);
+      }
+      return sequence === contentSearchSequence ? found : [];
+    } finally {
+      if (activeContentIterator === iterator) {
+        activeContentIterator = null;
+        if (!completed && typeof iterator.return === 'function') {
+          try { await iterator.return(); } catch {}
+        }
+      }
     }
-    return found;
   }
 
   async function runAnyOrderContentSearch(query, sequence) {
@@ -6548,7 +6563,7 @@
     if (!closedHistoryPanel.contains(event.target)) resetClosedHistoryExpansion();
   }, true);
 
-  async function loadClosedHistory({ force = false, resetExpansion = false } = {}) {
+  async function loadClosedHistory({ force = false, resetExpansion = false, stateResponse: existingStateResponse } = {}) {
     const now = Date.now();
     if (!force && now - lastClosedHistoryRefresh < 400) return;
     lastClosedHistoryRefresh = now;
@@ -6559,7 +6574,7 @@
     try {
       const [historyResponse, stateResponse] = await Promise.all([
         window.Otzaria.call('history.list', { limit: CLOSED_HISTORY_LIMIT }),
-        window.Otzaria.call('reader.getCurrentState', {})
+        existingStateResponse ?? window.Otzaria.call('reader.getCurrentState', {})
       ]);
       if (sequence !== closedHistorySequence) return;
       const history = unwrapHostResponse(historyResponse);
@@ -6619,44 +6634,56 @@
   }
 
   function stopClosedBooksMonitor() {
+    closedBooksMonitorGeneration += 1;
     if (closedBooksMonitorTimer !== null) clearTimeout(closedBooksMonitorTimer);
     closedBooksMonitorTimer = null;
   }
 
-  async function monitorClosedBooks() {
-    closedBooksMonitorTimer = null;
-    if (pluginSuspended || document.visibilityState === 'hidden') return;
+  function scheduleClosedBooksMonitor(delay, generation) {
+    if (generation !== closedBooksMonitorGeneration || pluginSuspended ||
+        document.visibilityState === 'hidden' || closedBooksMonitorRunning ||
+        closedBooksMonitorTimer !== null) return;
+    closedBooksMonitorTimer = setTimeout(() => {
+      closedBooksMonitorTimer = null;
+      void monitorClosedBooks(generation);
+    }, delay);
+    closedBooksMonitorTimer?.unref?.();
+  }
+
+  async function monitorClosedBooks(generation) {
+    if (generation !== closedBooksMonitorGeneration || closedBooksMonitorRunning ||
+        pluginSuspended || document.visibilityState === 'hidden') return;
+    closedBooksMonitorRunning = true;
     try {
       const response = await window.Otzaria.call('reader.getCurrentState', {});
+      if (generation !== closedBooksMonitorGeneration || pluginSuspended ||
+          document.visibilityState === 'hidden') return;
       const signature = currentOpenTabsSignature(unwrapHostResponse(response));
       if (openTabsSignature !== null && signature !== openTabsSignature) {
-        void loadClosedHistory({ force: true });
+        void loadClosedHistory({ force: true, stateResponse: response });
       }
       openTabsSignature = signature;
     } catch (error) {
       console.warn('[home-page] Open tabs monitor failed', error);
-    }
-    if (!pluginSuspended && document.visibilityState !== 'hidden') {
-      closedBooksMonitorTimer = setTimeout(monitorClosedBooks, 1500);
-      closedBooksMonitorTimer?.unref?.();
+    } finally {
+      closedBooksMonitorRunning = false;
+      scheduleClosedBooksMonitor(generation === closedBooksMonitorGeneration ? 1500 : 250,
+        closedBooksMonitorGeneration);
     }
   }
 
   function startClosedBooksMonitor() {
     stopClosedBooksMonitor();
-    if (pluginSuspended || document.visibilityState === 'hidden') return;
-    closedBooksMonitorTimer = setTimeout(monitorClosedBooks, 250);
-    closedBooksMonitorTimer?.unref?.();
+    scheduleClosedBooksMonitor(250, closedBooksMonitorGeneration);
   }
 
   async function cancelActiveContentSearch({ showMessage = false } = {}) {
     const iterator = activeContentIterator;
-    if (!iterator) return;
     contentSearchSequence += 1;
     activeContentIterator = null;
     contentSearchResults.setAttribute('aria-busy', 'false');
     if (showMessage) contentSearchStatus.textContent = 'החיפוש הושהה. אפשר להפעיל אותו שוב מהשדה.';
-    if (typeof iterator.return === 'function') {
+    if (typeof iterator?.return === 'function') {
       try { await iterator.return(); } catch {}
     }
   }
