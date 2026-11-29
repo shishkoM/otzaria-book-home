@@ -16,7 +16,7 @@
     'מרחק חיפוש מקורב':'Fuzzy distance','מרווח בשלילה':'Negative spacing','מרחק בשלילה':'Negative distance','מחבר':'Author','קטגוריה':'Category',
     'הוסף כרטיס':'Add card','יצירת כרטיס חדש':'Create new card','יצירת כרטיס מהספרים הפתוחים':'Create card from open books','הצגת כרטיס מוסתר':'Show hidden card','הצגת כרטיס מוסתר…':'Show hidden card…','בחר כרטיס להצגה בדף הבית':'Choose a card to show on the home page','סמן כרטיס אחד או יותר להצגה בדף הבית':'Select one or more cards to show on the home page','הצג בדף הבית':'Show on home page','הצג מסומנים בדף הבית':'Show selected on home page','אין כרטיסים מוסתרים.':'There are no hidden cards.',
     'עריכת כרטיס':'Edit card','כרטיס חדש':'New card','שם הכרטיס':'Card name','הקלד שם כרטיס…':'Enter card name…','שמור':'Save','ביטול':'Cancel','סגור':'Close',
-    'אישור':'OK','המשך בעריכה':'Continue editing','חזור לטיוטה הקודמת':'Restore previous draft','חזרה לברירת מחדל':'Reset to default','פירוט תוצאות לפי ספר':'Results by book','טען תוצאות נוספות':'Load more results',
+    'אישור':'OK','המשך בעריכה':'Continue editing','חזור לטיוטה הקודמת':'Restore previous draft','חזרה לברירת מחדל':'Reset to default','פירוט תוצאות לפי ספר':'Results by book','טען תוצאות נוספות':'Load more results','העמוד הבא':'Next page','העמוד הקודם':'Previous page',
     'הוסף ספר':'Add book','חפש ספר':'Search book','הוספת ספר לפי שם':'Add book by name','הוסף מהקישורים':'Add from links',
     'הוסף מיקום נוסף לאותו ספר':'Add another position for this book','הספרים בכרטיס':'Books in card','הכרטיס ריק':'The card is empty',
     'העבר למעלה':'Move up','העבר למטה':'Move down','העבר את הספר למעלה':'Move book up','העבר את הספר למטה':'Move book down',
@@ -132,9 +132,74 @@
     'פתיחה במיקום':'Open at position','כן, הוסף':'Yes, add','לא, הצג הבא':'No, show next','טקסט':'Text','ספר':'Book','ספרייה חיצונית':'External library'
   };
 
+  Object.assign(EN, {
+    'תוצאות בעמוד': 'Results per page',
+    'חיפוש Regex הופסק:': 'Regex search stopped:',
+    'הביטוי חרג ממגבלת זמן החישוב': 'The expression exceeded its computation time limit',
+    'חיפוש Regex אינו זמין בתצוגה זו': 'Regex search is unavailable in this view',
+    'אפשר לפתוח את החיפוש באוצריא.': 'You can open search in Otzaria.',
+    'חיפוש Regex הופסק: הביטוי חרג ממגבלת זמן החישוב. אפשר לפתוח את החיפוש באוצריא.': 'Regex search stopped: the expression exceeded its computation time limit. You can open search in Otzaria.',
+    'חיפוש Regex הופסק: חיפוש Regex אינו זמין בתצוגה זו. אפשר לפתוח את החיפוש באוצריא.': 'Regex search stopped: Regex search is unavailable in this view. You can open search in Otzaria.',
+    '(ללא ספרים)': '(no books)',
+    'טאב החיפוש של אוצריא אינו תומך במרחק או בהיקף קרבה נפרדים למילים המוחרגות. יש להשוות אותם להגדרות החיוביות לפני ההעברה.': 'Otzaria’s search tab does not support a separate distance or proximity scope for excluded words. Match them to the positive search settings before transferring.',
+    'השילוב שנבחר לחיפוש בכל סדר אינו נתמך בטאב החיפוש של אוצריא.': 'The selected any-order combination is not supported in Otzaria’s search tab.',
+    'העברת היקף החיפוש והאפשרויות המתקדמות לטאב דורשת אוצריא 0.9.98.1 ומעלה.': 'Transferring the search scope and advanced options to the search tab requires Otzaria 0.9.98.1 or later.',
+    'ביטוי Regex נפתח לעריכה באוצריא. בדוק את התחביר ואת הרגישות לאותיות לפני הפעלה; למנועים כללים שונים.': 'The Regex expression is open for editing in Otzaria. Check syntax and case sensitivity before running it; the engines use different rules.',
+    'החיפוש נפתח באוצריא עם ההיקף והאפשרויות הנתמכות. מיון וקיבוץ נקבעים בהגדרות אוצריא.': 'Search is open in Otzaria with the supported scope and options. Sorting and grouping use Otzaria’s settings.',
+    'חיפוש בכל סדר עם כמה מילים מוחרגות דורש תמיכה מקורית של אוצריא. אפשר לעדכן את אוצריא או לפתוח את החיפוש בה.': 'Any-order search with multiple excluded words requires native Otzaria support. Update Otzaria or open its search.',
+    'חיפוש Regex הופסק לאחר 20 שניות. אפשר לצמצם את ההיקף או לפתוח את החיפוש באוצריא.': 'Regex search stopped after 20 seconds. Narrow the scope or open search in Otzaria.',
+    'הצג עוד 100 ספרים': 'Show 100 more books',
+    'התוצאות חלקיות בגלל מגבלת החיפוש': 'Results are partial because a search limit was reached',
+    'לא נמצאו תוצאות.': 'No results found.',
+    'לא נמצאו תוצאות בכל סדרי המילים.': 'No results found in any word order.',
+    'שיטת הגיבוי לחיפוש בכל סדר תומכת בעד ארבע מילים. אפשר לפתוח את החיפוש באוצריא.': 'The any-order fallback supports up to four words. You can open search in Otzaria.',
+    'שיטת הגיבוי מוגבלת ל־500 תוצאות ולדף אחד לכל סדר מילים; אפשר להמשיך בחיפוש באוצריא.': 'The fallback is limited to 500 results and one page per word order; continue searching in Otzaria.',
+    'ביטוי Regex ארוך מדי (עד 2,000 תווים).': 'The Regex expression is too long (maximum 2,000 characters).',
+    'הספרים שנבחרו נסרקו במלואם לפי ביטוי Regex.': 'The selected books were fully scanned with the Regex expression.',
+    'לביטוי Regex ללא מילה מילולית, בחר ספרים או כרטיס בסינון, או פתח את החיפוש באוצריא.': 'For a Regex expression without a literal word, select books or a card in the filter, or open search in Otzaria.',
+    'לסריקת Regex ללא מילה מילולית, בחר ספרים בלי מסננים נוספים, או פתח את החיפוש באוצריא.': 'For a Regex scan without a literal word, select books without additional filters, or open search in Otzaria.',
+    'בדיקת Regex חלקית בקטעי תוצאות מאונדקסים (עד 2,000 מועמדים). לסריקת ספר שלם בחר ספרים; לחיפוש בספרייה פתח את החיפוש באוצריא.': 'Partial Regex matching in indexed result snippets (up to 2,000 candidates). Select books to scan complete books; open Otzaria search to search the library.',
+    'לא אותרו תוצאות בחלק שנסרק; החיפוש חלקי.': 'No matches were found in the scanned portion; the search is partial.',
+    'החיפוש נכשל. אפשר לנסות שוב או לפתוח את החיפוש באוצריא.': 'Search failed. Try again or open search in Otzaria.',
+    'החיפוש הושהה והתוצאות חלקיות. הקש Enter לחיפוש מחדש.': 'Search was paused and results are partial. Press Enter to search again.',
+    'הספרייה השתנתה; התוצאות רועננו מהעמוד הראשון.': 'The library changed; results were refreshed from the first page.',
+    'הספרייה השתנתה והרענון נכשל. התוצאות המוצגות ישנות; הקש Enter לחיפוש מחדש.': 'The library changed and refreshing failed. The displayed results are out of date; press Enter to search again.',
+    'טעינת העמוד נכשלה. אפשר לנסות שוב.': 'Could not load the page. Try again.',
+    'שמירה קודמת עדיין מתבצעת. יש להמתין ולנסות שוב.': 'A previous save is still in progress. Wait and try again.',
+    'יש להמתין לסיום טעינת תוכן העניינים ולנסות שוב.': 'Wait for the table of contents to finish loading, then try again.',
+    'לא נמצאו מיקומים בחלוקה שנבחרה.': 'No positions were found in the selected structure.',
+    'תוכן העניינים נטען. בחר את המיקום הרצוי.': 'The table of contents is loaded. Choose the desired position.',
+    'טעינת תוכן העניינים נכשלה. אפשר לבחור שוב ולנסות שנית.': 'Could not load the table of contents. Select it again to retry.',
+    'תוכן העניינים לא נטען. אפשר להוסיף את הספר ולנסות שוב בעורך.': 'The table of contents did not load. You can add the book and try again in the editor.',
+    'טעינת תוכן העניינים נכשלה. אפשר לנסות שוב.': 'Could not load the table of contents. Try again.',
+    'אופן פתיחה לקבוצה': 'Opening layout for the group',
+    'אפשר להוסיף עד 100 קבוצות פתיחה בכרטיס.': 'A card can contain up to 100 opening groups.',
+    'שינויים שלא נשמרו בכרטיס יאבדו.': 'Unsaved card edits will be lost.',
+    'טיוטות העריכה גדולות מדי לשחזור אוטומטי. יש לשמור כרטיסים או לסגור טיוטות קיימות.': 'Editing drafts are too large for automatic recovery. Save cards or close existing drafts.',
+    'אין די מקום לשחזור אוטומטי של הטיוטה. יש לשמור את הכרטיס לפני יציאה; הטיוטות הקודמות לא נמחקו.': 'There is not enough space for automatic draft recovery. Save the card before leaving; previous drafts have not been deleted.',
+    'שמירת הטיוטה לשחזור נכשלה. יש לשמור את הכרטיס לפני יציאה.': 'Could not save the recovery draft. Save the card before leaving.',
+    'חיפוש הנתיבים אינו זמין כרגע; מוצגות תוצאות לפי שם ומראה מקום.': 'Path search is currently unavailable; showing title and reference matches.',
+    'לא ניתן להשלים את החיפוש כעת. נסה שוב.': 'The search cannot be completed right now. Try again.',
+    'הטיוטה הקודמת נפתחה. הטיוטה שעבדת עליה נשמרה ברקע.': 'The previous draft is open. The draft you were editing was saved in the background.',
+    'יש להשלים את בחירת הספרים בקבוצות הפתיחה או להסיר קבוצה ריקה לפני השמירה.': 'Complete the book selection in the opening groups or remove empty groups before saving.'
+  });
+
   let lang = 'he';
   const attrs = ['title', 'aria-label', 'placeholder'];
-  const sacredSelectors = '[data-i18n-skip], .book-title, .card-shortcut-name, .plugin-shortcut-name, .closed-history-item-title, .content-result-title, .content-result-book, .result-title, .book-name, .editor-book-title';
+  const sacredSelectors = [
+    '[data-i18n-skip]', '.book-title', '.card-shortcut-name',
+    '.plugin-shortcut-name', '.closed-history-item-title',
+    '.closed-history-item-heading', '.closed-history-item-path',
+    '.content-result-title', '.content-result-book', '.content-result-ref',
+    '.content-result-snippet', '.content-history-query', '.content-word-card-title',
+    '.result-title', '.book-name', '.editor-book-title', '.hidden-card-choice-name',
+    '.preview-book-title', '.preview-book-content', '.conflict-summary-title',
+    '.book-suggestion > span:first-child', '.content-scope-result:not([disabled]) > span:first-child',
+    '.content-search-book-count-row > span:first-child',
+    '#toolbarCardList button > span:first-child', '.card-layout-book-choice > span',
+    '#content-scope-card option:not([value=""])', '.selection-item > span',
+    '#content-scope-era option:not([value^="__"])'
+  ].join(', ');
   let translatedTextNodes = new WeakMap();
   let translatedAttrs = new WeakMap();
 
@@ -143,90 +208,123 @@
     return (value === 'en' || value.startsWith('en-') || value.startsWith('english')) ? 'en' : 'he';
   }
 
+  const patterns = [
+    [/^עמוד\s+(\d+)$/u, 'Page $1'], [/^שורה\s+(\d+)$/u, 'Line $1'],
+    [/^פריטים:\s*(\d+)$/u, 'Items: $1'], [/^ספרים:\s*(\d+)$/u, 'Books: $1'],
+    [/^פתח את הכרטיס (.+)$/u, 'Open card $1'], [/^פעולות עבור (.+)$/u, 'Actions for $1'], [/^פתח את (.+)$/u, 'Open $1'],
+    [/^מחבר: (.+)$/u, 'Author: $1'], [/^תקופה: (.+)$/u, 'Era: $1'], [/^פותח את „(.+)”…$/u, 'Opening “$1”…'],
+    [/^הכרטיס „(.+)” נפתח\.$/u, 'Card “$1” opened.'], [/^הכרטיס „(.+)” נמחק\.$/u, 'Card “$1” deleted.'],
+    [/^למחוק את הכרטיס „(.+)”\?$/u, 'Delete card “$1”?'], [/^תוכן עניינים עבור (.+)$/u, 'Table of contents for $1'],
+    [/^נמצאו (\d+) לפי שם ו-(\d+) לפי נתיב\.$/u, 'Found $1 by name and $2 by path.'],
+    [/^נוספו (\d+) קישורים\.$/u, 'Added $1 links.'], [/^יובאו (\d+) כרטיסים משערי תורה$/u, 'Imported $1 cards from שערי תורה'],
+    [/^דולגו (\d+) כרטיסים שכבר קיימים\.$/u, 'Skipped $1 cards that already exist.'],
+    [/^נמצאו (\d+) תוצאות$/u, 'Found $1 results'], [/^נמצאו (\d+) ספרים$/u, 'Found $1 books'],
+    [/^הוצגו ([\d,.\u00A0]+) תוצאות$/u, 'Showing $1 results'], [/^([\d,.\u00A0]+) קבוצות$/u, '$1 groups'],
+    [/^([\d,.\u00A0]+) מקומות$/u, '$1 locations'], [/^פירוט לפי ספר \((\d+)\)$/u, 'Results by book ($1)'],
+    [/^לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו תוצאות לפי „(.+)”\.$/u, 'No results were found for the original typing; results were found for “$1”.'],
+    [/^הוצגו (\d+) תוצאות חלקיות; החיפוש הופסק לפני השלמתו\.$/u, 'Showing $1 partial results; the search stopped before completion.'],
+    [/^חיפוש ללא תלות בסדר נתמך כרגע עד ארבע מילים, כדי למנוע עומס חיפושים\.$/u, 'Order-independent search currently supports up to four words to avoid excessive searches.'],
+    [/^כדי לחפש את כל המילים בכל סדר, בחר „כל המילים” בהתאמת מילים\.$/u, 'To find all words in any order, choose “All words” under word matching.'],
+    [/^מחפש בכל סדרי המילים \(\d+ אפשרויות\)……$/u, 'Searching all word orders…'],
+    [/^נמצאו ([\d,]+) תוצאות בחיפוש בכל סדרי המילים(?: \(הוצגה המכסה שהוגדרה\))?\.$/u, 'Found $1 results in any-order search.'],
+    [/^כדי לבצע חיפוש Regex בכל הספרייה, יש לכלול בביטוי לפחות מילה מילולית אחת \(למשל „שלום”\)\.$/u, 'To search with Regex, include at least one literal word in the expression (for example, “שלום”).'],
+    [/^לביטוי Regex שאין בו מילה מילולית, בחר ספרים או כרטיס בסינון החיפוש כדי לבצע סריקה מלאה\.$/u, 'For a Regex expression without a literal word, select books or a card in the search filters to run a full scan.'],
+    [/^נמצאו ([\d,]+) התאמות Regex בספרים שנבחרו\.$/u, 'Found $1 Regex matches in the selected books.'],
+    [/^לא נמצאו התאמות Regex בספרים שנבחרו\.$/u, 'No Regex matches were found in the selected books.'],
+    [/^(.+) · טעינת תוצאות נוספות נכשלה\.$/u, '$1 · Could not load more results.'],
+    [/^(.+) · לחיצה כפולה לעריכה$/u, '$1 · Double-click to edit'],
+    [/^הצג (\d+) כרטיסים בדף הבית$/u, 'Show $1 cards on the home page'],
+    [/^בחר את הכרטיס (.+)$/u, 'Select card $1'], [/^ייבא את הכרטיס (.+)$/u, 'Import card $1'],
+    [/^הכרטיס „(.+)” הוחזר לדף הבית\.$/u, 'Card “$1” was restored to the home page.'],
+    [/^(\d+) כרטיסים הוחזרו לדף הבית\.$/u, '$1 cards were restored to the home page.'],
+    [/^הכרטיס „(.+)” הוסתר מדף הבית וזמין בחיפוש\.$/u, 'Card “$1” was hidden from the home page and remains available in search.'],
+    [/^המיקום השמור \((.+)\)$/u, 'Saved position ($1)'], [/^פתיחה לפי שם: (.+)$/u, 'Open by name: $1'],
+    [/^נוסף מיקום נוסף עבור [“„](.+)[””]\.$/u, 'Added another position for “$1”.'],
+    [/^[“„](.+)[””] נוסף לכרטיס\.$/u, '“$1” was added to the card.'],
+    [/^קבוצה (\d+)$/u, 'Group $1'], [/^קבוצה (\d+) · (\d+) ספרים$/u, 'Group $1 · $2 books'], [/^אופן פתיחה לקבוצה (\d+)$/u, 'Opening mode for group $1'],
+    [/^העבר את [“„](.+)[””] למטה$/u, 'Move “$1” down'],
+    [/^(\d+) טיוטות עריכה מושהות נשמרו\.$/u, '$1 suspended editing drafts were saved.'],
+    [/^המבואה של „(.+)” במיקום זה כבר נמצאת בכרטיס\.$/u, 'The entry for “$1” at this position is already in the card.'],
+    [/^„(.+)” נוסף לעורך במיקום (.+)\. שמור כדי לעדכן את הכרטיס\.$/u, '“$1” was added to the editor at $2. Save to update the card.'],
+    [/^הספר „(.+)” במיקום (.+) יתווסף לעורך בלבד\.$/u, 'Book “$1” at $2 will be added to the editor only.'],
+    [/^„(.+)” נוסף לכרטיס החדש במיקום (.+)\.$/u, '“$1” was added to the new card at $2.'],
+    [/^(.+) חדש$/u, 'New $1'], [/^כבר קיים כרטיס בשם [“„](.+)[””]\. אפשר לבחור שם אחר, ליצור כרטיס נוסף באותו שם, או לבטל\.$/u, 'A card named “$1” already exists. Choose another name, create another card with the same name, or cancel.'],
+    [/^הכרטיס [“„](.+)[””] נשאר ללא ספרים או מבואות\.$/u, 'Card “$1” has no books or entries.'],
+    [/^בודק (\d+) קישורים…$/u, 'Checking $1 links…'], [/^קישור לא תקין: (.+)$/u, 'Invalid link: $1'],
+    [/^הקישור אינו קישור פתיחה נתמך של אוצריא: (.+)$/u, 'The link is not a supported Otzaria opening link: $1'],
+    [/^מבנה קישור לא נתמך: (.+)$/u, 'Unsupported link format: $1'], [/^ID לא תקין בקישור: (.+)$/u, 'Invalid ID in link: $1'],
+    [/^ספר (\d+)$/u, 'Book $1'], [/^(\d+) ספרים פתוחים נוספו\.$/u, '$1 open books were added.'],
+    [/^בכרטיס „(.+)” עדיין אין ספרים\.$/u, 'Card “$1” still has no books.'],
+    [/^הכרטיס „(.+)” כבר בתהליך פתיחה\.$/u, 'Card “$1” is already being opened.'],
+    [/^פתיחת הכרטיס „(.+)” בוטלה\.$/u, 'Opening card “$1” was canceled.'],
+    [/^הכרטיס נפתח חלקית; לא נפתחו: (.+)\.$/u, 'The card opened partially; could not open: $1.'],
+    [/^הכרטיס נפתח, אך לא ניתן היה למקד את הספר הראשון\.$/u, 'The card opened, but the first book could not be focused.'],
+    [/^פתיחת הכרטיס „(.+)” נכשלה \((.+)\)\.$/u, 'Opening card “$1” failed ($2).'],
+    [/^פתיחת ספרים מתוך „(.+)”$/u, 'Opening books from “$1”'],
+    [/^עודכנו (\d+) מיקומים בכרטיס „(.+)”\.$/u, 'Updated $1 positions in card “$2”.'],
+    [/^עודכנו בבטחה (\d+) זהויות ספרים בכרטיס „(.+)”\.$/u, 'Safely updated $1 book identities in card “$2”.'],
+    [/^תיקון זהויות הספרים נכשל \((.+)\); הנתונים המקוריים נשמרו\.$/u, 'Repairing book identities failed ($1); the original data was preserved.'],
+    [/^(.+) — ללא שינוי אם הספר כבר פתוח$/u, '$1 — do not move if already open'],
+    [/^רשימת הספרים של „(.+)” הועתקה\.$/u, 'The book list for “$1” was copied.'],
+    [/^התוסף "(.+)" מושבת באוצריא\.$/u, 'Plugin “$1” is disabled in Otzaria.'],
+    [/^גרסת שערי תורה נדרשת: (.+)$/u, 'Required שערי תורה version: $1'],
+    [/^נמצא כרטיס אחד: „(.+)”\. האם לייבא אותו לדף הבית\?$/u, 'One card was found: “$1”. Import it to the home page?'],
+    [/^נמצאו (\d+) כרטיסים\. בחר אילו מהם לייבא לדף הבית\.$/u, '$1 cards were found. Choose which ones to import to the home page.'],
+    [/^(\d+) כבר קיימים בדף הבית$/u, '$1 already exist on the home page'], [/^(\d+) לא היו תקינים$/u, '$1 were invalid'],
+    [/^לא יובאו כרטיסים: (.+)\.$/u, 'No cards were imported: $1.'], [/^יובאו (\d+) כרטיסים משערי תורה$/u, 'Imported $1 cards from שערי תורה'],
+    [/^(\d+) דולגו כי כבר קיימים או שדף הבית מכיל בהם יותר ספרים$/u, '$1 skipped because they already exist or the home-page version contains more books'],
+    [/^(\d+) דולגו כלא תקינים$/u, '$1 skipped as invalid']
+  ];
+
+  patterns.push(
+    [/^עמוד (\d+) · (\d+) תוצאות בעמוד$/u, 'Page $1 · $2 results on this page'],
+    [/^נמצאו ([\d,.\u00a0]+) תוצאות$/u, 'Found $1 results'],
+    [/^מחפש בכל סדרי המילים \((\d+)\/(\d+)\)…$/u, 'Searching word orders ($1/$2)…'],
+    [/^התקבלו (\d+) תוצאות חלקיות; החיפוש הופסק לפני השלמתו\.$/u, 'Received $1 partial results; search stopped before completion.'],
+    [/^חיפוש Regex הופסק: (.+)\. אפשר לפתוח את החיפוש באוצריא\.$/u, 'Regex search stopped: $1. You can open search in Otzaria.'],
+    [/^הסריקה הוגבלה ל־8 ספרים, 1 Mi תווים לספר, 2 Mi בסך הכול ו־20 שניות\. ספרים שלא הושלמו לא נסרקו \((\d+)\); אפשר לפתוח את החיפוש באוצריא\.$/u,
+      'The scan was limited to 8 books, 1 Mi characters per book, 2 Mi in total and 20 seconds. Incomplete books were skipped ($1); you can open search in Otzaria.'],
+    [/^כרטיס יכול להכיל עד (\d+) ספרים, (\d+) מיקומים לספר ו־100 קבוצות פתיחה\. הנתונים לא נחתכו\.$/u,
+      'A card can contain up to $1 books, $2 positions per book and 100 opening groups. The data was not truncated.'],
+    [/^אפשר להוסיף עד (\d+) מיקומים לספר\.$/u, 'You can add up to $1 positions per book.'],
+    [/^אפשר להוסיף עד (\d+) ספרים לכרטיס\.$/u, 'You can add up to $1 books to a card.'],
+    [/^אפשר להוסיף עד (\d+) קישורים בפעולה אחת\. הקישורים נשארו בתיבה\.$/u, 'You can add up to $1 links at once. The links remain in the input.'],
+    [/^ניתן לשמור עד (\d+) טיוטות\. יש לשמור או לסגור טיוטה קיימת\.$/u, 'You can keep up to $1 drafts. Save or close an existing draft.'],
+    [/^אפשר לשמור עד (\d+) טיוטות\. יש לשמור או לסגור טיוטה קיימת לפני פתיחת כרטיס נוסף\.$/u,
+      'You can keep up to $1 drafts. Save or close an existing draft before opening another card.'],
+    [/^תוכן עניינים אינו זמין עבור “(.+)”\.$/u, 'No table of contents is available for “$1”.'],
+    [/^המיקום הוסר מ“(.+)”\.$/u, 'The position was removed from “$1”.'],
+    [/^מיקומים: (.+)$/u, 'Positions: $1'],
+    [/^עמוד עבור (.+)$/u, 'Page for $1'], [/^שורה עבור (.+)$/u, 'Line for $1'],
+    [/^העבר את “(.+)” למעלה$/u, 'Move “$1” up'],
+    [/^נוסף מיקום נוסף עבור “(.+)”\. בחר את המיקום הרצוי\.$/u, 'Another position was added for “$1”. Choose the desired position.'],
+    [/^נמצאו תוצאות לפי „(.+)”\. · (.+)$/u, (_, query, summary) => `Results for “${query}”. · ${translateText(summary)}`],
+    [/^הספרייה השתנתה; התוצאות רועננו מהעמוד הראשון\. · (.+)$/u,
+      (_, summary) => `The library changed; results were refreshed from the first page. · ${translateText(summary)}`]
+  );
+
   function translateText(text) {
     if (lang !== 'en') return String(text ?? '');
     const raw = String(text ?? '');
     const trimmed = raw.trim();
     if (!trimmed) return raw;
-    if (EN[trimmed]) return raw.replace(trimmed, EN[trimmed]);
+    if (EN[trimmed]) return raw.replace(trimmed, () => EN[trimmed]);
     // Mixed UI + sacred content: translate only the interface prefix and keep
     // the book/example itself untouched.
     if (/^איתור ספר,\s*לדוגמא:\s*/u.test(trimmed)) {
-      return raw.replace(trimmed, trimmed.replace(/^איתור ספר,\s*לדוגמא:\s*/u, 'Find a book, for example: '));
+      return raw.replace(trimmed, () => trimmed.replace(/^איתור ספר,\s*לדוגמא:\s*/u, 'Find a book, for example: '));
     }
     if (/^איתור ספר,\s*לדוגמה:\s*/u.test(trimmed)) {
-      return raw.replace(trimmed, trimmed.replace(/^איתור ספר,\s*לדוגמה:\s*/u, 'Find a book, for example: '));
+      return raw.replace(trimmed, () => trimmed.replace(/^איתור ספר,\s*לדוגמה:\s*/u, 'Find a book, for example: '));
     }
 
-    const patterns = [
-      [/^עמוד\s+(\d+)$/u, 'Page $1'], [/^שורה\s+(\d+)$/u, 'Line $1'],
-      [/^פריטים:\s*(\d+)$/u, 'Items: $1'], [/^ספרים:\s*(\d+)$/u, 'Books: $1'],
-      [/^פתח את הכרטיס (.+)$/u, 'Open card $1'], [/^פעולות עבור (.+)$/u, 'Actions for $1'], [/^פתח את (.+)$/u, 'Open $1'],
-      [/^מחבר: (.+)$/u, 'Author: $1'], [/^תקופה: (.+)$/u, 'Era: $1'], [/^פותח את „(.+)”…$/u, 'Opening “$1”…'],
-      [/^הכרטיס „(.+)” נפתח\.$/u, 'Card “$1” opened.'], [/^הכרטיס „(.+)” נמחק\.$/u, 'Card “$1” deleted.'],
-      [/^למחוק את הכרטיס „(.+)”\?$/u, 'Delete card “$1”?'], [/^תוכן עניינים עבור (.+)$/u, 'Table of contents for $1'],
-      [/^נמצאו (\d+) לפי שם ו-(\d+) לפי נתיב\.$/u, 'Found $1 by name and $2 by path.'],
-      [/^נוספו (\d+) קישורים\.$/u, 'Added $1 links.'], [/^יובאו (\d+) כרטיסים משערי תורה$/u, 'Imported $1 cards from שערי תורה'],
-      [/^דולגו (\d+) כרטיסים שכבר קיימים\.$/u, 'Skipped $1 cards that already exist.'],
-      [/^נמצאו (\d+) תוצאות$/u, 'Found $1 results'], [/^נמצאו (\d+) ספרים$/u, 'Found $1 books'],
-      [/^הוצגו ([\d,.\u00A0]+) תוצאות$/u, 'Showing $1 results'], [/^([\d,.\u00A0]+) קבוצות$/u, '$1 groups'],
-      [/^([\d,.\u00A0]+) מקומות$/u, '$1 locations'], [/^פירוט לפי ספר \((\d+)\)$/u, 'Results by book ($1)'],
-      [/^לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו תוצאות לפי „(.+)”\.$/u, 'No results were found for the original typing; results were found for “$1”.'],
-      [/^הוצגו (\d+) תוצאות חלקיות; החיפוש הופסק לפני השלמתו\.$/u, 'Showing $1 partial results; the search stopped before completion.'],
-      [/^חיפוש ללא תלות בסדר נתמך כרגע עד ארבע מילים, כדי למנוע עומס חיפושים\.$/u, 'Order-independent search currently supports up to four words to avoid excessive searches.'],
-      [/^כדי לחפש את כל המילים בכל סדר, בחר „כל המילים” בהתאמת מילים\.$/u, 'To find all words in any order, choose “All words” under word matching.'],
-      [/^מחפש בכל סדרי המילים \(\d+ אפשרויות\)……$/u, 'Searching all word orders…'],
-      [/^נמצאו ([\d,]+) תוצאות בחיפוש בכל סדרי המילים(?: \(הוצגה המכסה שהוגדרה\))?\.$/u, 'Found $1 results in any-order search.'],
-      [/^כדי לבצע חיפוש Regex בכל הספרייה, יש לכלול בביטוי לפחות מילה מילולית אחת \(למשל „שלום”\)\.$/u, 'To search with Regex, include at least one literal word in the expression (for example, “שלום”).'],
-      [/^לביטוי Regex שאין בו מילה מילולית, בחר ספרים או כרטיס בסינון החיפוש כדי לבצע סריקה מלאה\.$/u, 'For a Regex expression without a literal word, select books or a card in the search filters to run a full scan.'],
-      [/^נמצאו ([\d,]+) התאמות Regex בספרים שנבחרו\.$/u, 'Found $1 Regex matches in the selected books.'],
-      [/^לא נמצאו התאמות Regex בספרים שנבחרו\.$/u, 'No Regex matches were found in the selected books.'],
-      [/^(.+) · טעינת תוצאות נוספות נכשלה\.$/u, '$1 · Could not load more results.'],
-      [/^(.+) · לחיצה כפולה לעריכה$/u, '$1 · Double-click to edit'],
-      [/^הצג (\d+) כרטיסים בדף הבית$/u, 'Show $1 cards on the home page'],
-      [/^בחר את הכרטיס (.+)$/u, 'Select card $1'], [/^ייבא את הכרטיס (.+)$/u, 'Import card $1'],
-      [/^הכרטיס „(.+)” הוחזר לדף הבית\.$/u, 'Card “$1” was restored to the home page.'],
-      [/^(\d+) כרטיסים הוחזרו לדף הבית\.$/u, '$1 cards were restored to the home page.'],
-      [/^הכרטיס „(.+)” הוסתר מדף הבית וזמין בחיפוש\.$/u, 'Card “$1” was hidden from the home page and remains available in search.'],
-      [/^המיקום השמור \((.+)\)$/u, 'Saved position ($1)'], [/^פתיחה לפי שם: (.+)$/u, 'Open by name: $1'],
-      [/^נוסף מיקום נוסף עבור [“„](.+)[””]\.$/u, 'Added another position for “$1”.'],
-      [/^[“„](.+)[””] נוסף לכרטיס\.$/u, '“$1” was added to the card.'],
-      [/^קבוצה (\d+)$/u, 'Group $1'], [/^אופן פתיחה לקבוצה (\d+)$/u, 'Opening mode for group $1'],
-      [/^העבר את [“„](.+)[””] למטה$/u, 'Move “$1” down'],
-      [/^(\d+) טיוטות עריכה מושהות נשמרו\.$/u, '$1 suspended editing drafts were saved.'],
-      [/^המבואה של „(.+)” במיקום זה כבר נמצאת בכרטיס\.$/u, 'The entry for “$1” at this position is already in the card.'],
-      [/^„(.+)” נוסף לעורך במיקום (.+)\. שמור כדי לעדכן את הכרטיס\.$/u, '“$1” was added to the editor at $2. Save to update the card.'],
-      [/^הספר „(.+)” במיקום (.+) יתווסף לעורך בלבד\.$/u, 'Book “$1” at $2 will be added to the editor only.'],
-      [/^„(.+)” נוסף לכרטיס החדש במיקום (.+)\.$/u, '“$1” was added to the new card at $2.'],
-      [/^(.+) חדש$/u, 'New $1'], [/^כבר קיים כרטיס בשם [“„](.+)[””]\. אפשר לבחור שם אחר, ליצור כרטיס נוסף באותו שם, או לבטל\.$/u, 'A card named “$1” already exists. Choose another name, create another card with the same name, or cancel.'],
-      [/^הכרטיס [“„](.+)[””] נשאר ללא ספרים או מבואות\.$/u, 'Card “$1” has no books or entries.'],
-      [/^בודק (\d+) קישורים…$/u, 'Checking $1 links…'], [/^קישור לא תקין: (.+)$/u, 'Invalid link: $1'],
-      [/^הקישור אינו קישור פתיחה נתמך של אוצריא: (.+)$/u, 'The link is not a supported Otzaria opening link: $1'],
-      [/^מבנה קישור לא נתמך: (.+)$/u, 'Unsupported link format: $1'], [/^ID לא תקין בקישור: (.+)$/u, 'Invalid ID in link: $1'],
-      [/^ספר (\d+)$/u, 'Book $1'], [/^(\d+) ספרים פתוחים נוספו\.$/u, '$1 open books were added.'],
-      [/^בכרטיס „(.+)” עדיין אין ספרים\.$/u, 'Card “$1” still has no books.'],
-      [/^הכרטיס „(.+)” כבר בתהליך פתיחה\.$/u, 'Card “$1” is already being opened.'],
-      [/^פתיחת הכרטיס „(.+)” בוטלה\.$/u, 'Opening card “$1” was canceled.'],
-      [/^הכרטיס נפתח חלקית; לא נפתחו: (.+)\.$/u, 'The card opened partially; could not open: $1.'],
-      [/^הכרטיס נפתח, אך לא ניתן היה למקד את הספר הראשון\.$/u, 'The card opened, but the first book could not be focused.'],
-      [/^פתיחת הכרטיס „(.+)” נכשלה \((.+)\)\.$/u, 'Opening card “$1” failed ($2).'],
-      [/^פתיחת ספרים מתוך „(.+)”$/u, 'Opening books from “$1”'],
-      [/^עודכנו (\d+) מיקומים בכרטיס „(.+)”\.$/u, 'Updated $1 positions in card “$2”.'],
-      [/^עודכנו בבטחה (\d+) זהויות ספרים בכרטיס „(.+)”\.$/u, 'Safely updated $1 book identities in card “$2”.'],
-      [/^תיקון זהויות הספרים נכשל \((.+)\); הנתונים המקוריים נשמרו\.$/u, 'Repairing book identities failed ($1); the original data was preserved.'],
-      [/^(.+) — ללא שינוי אם הספר כבר פתוח$/u, '$1 — do not move if already open'],
-      [/^רשימת הספרים של „(.+)” הועתקה\.$/u, 'The book list for “$1” was copied.'],
-      [/^התוסף "(.+)" מושבת באוצריא\.$/u, 'Plugin “$1” is disabled in Otzaria.'],
-      [/^גרסת שערי תורה נדרשת: (.+)$/u, 'Required שערי תורה version: $1'],
-      [/^נמצא כרטיס אחד: „(.+)”\. האם לייבא אותו לדף הבית\?$/u, 'One card was found: “$1”. Import it to the home page?'],
-      [/^נמצאו (\d+) כרטיסים\. בחר אילו מהם לייבא לדף הבית\.$/u, '$1 cards were found. Choose which ones to import to the home page.'],
-      [/^(\d+) כבר קיימים בדף הבית$/u, '$1 already exist on the home page'], [/^(\d+) לא היו תקינים$/u, '$1 were invalid'],
-      [/^לא יובאו כרטיסים: (.+)\.$/u, 'No cards were imported: $1.'], [/^יובאו (\d+) כרטיסים משערי תורה$/u, 'Imported $1 cards from שערי תורה'],
-      [/^(\d+) דולגו כי כבר קיימים או שדף הבית מכיל בהם יותר ספרים$/u, '$1 skipped because they already exist or the home-page version contains more books'],
-      [/^(\d+) דולגו כלא תקינים$/u, '$1 skipped as invalid']
-    ];
     for (const [re, replacement] of patterns) {
-      if (re.test(trimmed)) return raw.replace(trimmed, trimmed.replace(re, replacement));
+      if (re.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(re, replacement));
+    }
+    // Only the known metrics-led search status is a compound UI sentence.
+    // Do not split arbitrary text or book names on a middle dot.
+    if (/^(?:(?:נמצאו|הוצגו) [\d,.\u00a0]+ תוצאות|לא נמצאו תוצאות\.) · /u.test(trimmed)) {
+      return raw.replace(trimmed, () => trimmed.split(' · ').map(part => translateText(part)).join(' · '));
     }
     return raw;
   }
@@ -235,119 +333,169 @@
     return !!element?.closest?.(sacredSelectors);
   }
 
-  function originalText(node) {
-    if (!translatedTextNodes.has(node)) translatedTextNodes.set(node, node.nodeValue ?? '');
-    return translatedTextNodes.get(node) ?? '';
-  }
-
-  function originalAttr(element, attr) {
-    let originals = translatedAttrs.get(element);
-    if (!originals) { originals = new Map(); translatedAttrs.set(element, originals); }
-    if (!originals.has(attr)) originals.set(attr, element.getAttribute(attr) || '');
-    return originals.get(attr) || '';
-  }
-
+  // Only changed strings are remembered. A record contains both the source and
+  // what we wrote, so a renderer can replace a node with Hebrew OR English
+  // without an old translation overwriting its new value. Weak keys allow
+  // removed search/editor subtrees to be collected while English stays active.
   function translateTextNode(node) {
     if (lang !== 'en' || !node || node.nodeType !== Node.TEXT_NODE) return;
     const parent = node.parentElement;
-    if (!parent || shouldSkip(parent) || ['SCRIPT','STYLE','NOSCRIPT'].includes(parent.tagName)) return;
-    const source = originalText(node);
-    const after = translateText(source);
-    if (node.nodeValue !== after) node.nodeValue = after;
+    if (!parent || shouldSkip(parent) || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA'].includes(parent.tagName)) return;
+    const current = node.nodeValue ?? '';
+    const previous = translatedTextNodes.get(node);
+    const source = previous && current === previous.rendered ? previous.source : current;
+    const rendered = translateText(source);
+    if (source === rendered) {
+      translatedTextNodes.delete(node);
+      return;
+    }
+    translatedTextNodes.set(node, { source, rendered });
+    if (current !== rendered) node.nodeValue = rendered;
+  }
+
+  function translateAttributes(element) {
+    if (shouldSkip(element)) return;
+    let originals = translatedAttrs.get(element);
+    for (const attr of attrs) {
+      if (!element.hasAttribute(attr)) {
+        originals?.delete(attr);
+        continue;
+      }
+      const current = element.getAttribute(attr) ?? '';
+      const previous = originals?.get(attr);
+      const source = previous && current === previous.rendered ? previous.source : current;
+      const rendered = translateText(source);
+      if (source === rendered) {
+        originals?.delete(attr);
+        continue;
+      }
+      if (!originals) {
+        originals = new Map();
+        translatedAttrs.set(element, originals);
+      }
+      originals.set(attr, { source, rendered });
+      if (current !== rendered) element.setAttribute(attr, rendered);
+    }
+    if (originals?.size === 0) translatedAttrs.delete(element);
   }
 
   function translateElement(element) {
     if (lang !== 'en' || !(element instanceof Element) || shouldSkip(element)) return;
-    for (const attr of attrs) {
-      if (!element.hasAttribute(attr)) continue;
-      const source = originalAttr(element, attr);
-      const after = translateText(source);
-      if (element.getAttribute(attr) !== after) element.setAttribute(attr, after);
-    }
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    translateAttributes(element);
+    // Attributes on descendants need the same treatment as text nodes; newly
+    // inserted fragments often contain nested buttons and inputs.
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.ELEMENT_NODE &&
+            (shouldSkip(node) || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA'].includes(node.tagName))) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
     let node;
-    while ((node = walker.nextNode())) translateTextNode(node);
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) translateTextNode(node);
+      else translateAttributes(node);
+    }
   }
 
-  // Dynamic renderers often reuse existing elements and replace textContent.
-  // Observe those text changes too, but always translate from the saved Hebrew
-  // source and ignore mutations produced by our own translation.
-  let translating = false;
-  const observer = new MutationObserver((mutations) => {
-    if (lang !== 'en' || translating) return;
-    translating = true;
-    try {
-      for (const mutation of mutations) {
-        if (mutation.type === 'attributes') {
-          const element = mutation.target;
-          const attr = mutation.attributeName;
-          if (element instanceof Element && attrs.includes(attr) && !shouldSkip(element)) {
-            const current = element.getAttribute(attr) || '';
-            if (/[֐-׿]/u.test(current)) {
-              let originals = translatedAttrs.get(element);
-              if (!originals) { originals = new Map(); translatedAttrs.set(element, originals); }
-              originals.set(attr, current);
-            }
-            const source = originalAttr(element, attr);
-            const after = translateText(source);
-            if (element.getAttribute(attr) !== after) element.setAttribute(attr, after);
-          }
-          continue;
-        }
-        if (mutation.type === 'characterData') {
-          const node = mutation.target;
-          // A renderer changed this node after its previous translation:
-          // the new Hebrew value becomes the new source.
-          if (node.nodeValue && /[\u0590-\u05FF]/u.test(node.nodeValue)) {
-            translatedTextNodes.set(node, node.nodeValue);
-          }
-          translateTextNode(node);
-          continue;
-        }
+  const observerOptions = {
+    subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: attrs
+  };
+  let observing = false;
+  function connectObserver() {
+    if (lang !== 'en' || observing) return;
+    observer.observe(document.documentElement, observerOptions);
+    observing = true;
+  }
+  function disconnectObserver() {
+    observer.disconnect();
+    observing = false;
+  }
+
+  function mutationRoots(mutations) {
+    const roots = new Set();
+    function addRoot(root) {
+      if (!(root instanceof Element) || !root.isConnected || shouldSkip(root)) return;
+      // The Set lives only during this callback and never retains removed DOM.
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        if (roots.has(parent)) return;
+      }
+      for (const existing of roots) if (root.contains(existing)) roots.delete(existing);
+      roots.add(root);
+    }
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') {
+        addRoot(mutation.target);
+      } else if (mutation.type === 'characterData') {
+        addRoot(mutation.target.parentElement);
+      } else {
         for (const node of mutation.addedNodes) {
-          if (node.nodeType === Node.TEXT_NODE) translateTextNode(node);
-          else if (node instanceof Element) translateElement(node);
+          addRoot(node.nodeType === Node.TEXT_NODE ? node.parentElement : node);
         }
       }
-    } finally {
-      translating = false;
     }
+    return roots;
+  }
+
+  function translateRoots(roots) {
+    // Disconnect during our synchronous writes. A boolean alone cannot stop
+    // MutationObserver callbacks, which are delivered in a later microtask.
+    disconnectObserver();
+    try {
+      for (const root of roots) translateElement(root);
+    } finally {
+      connectObserver();
+    }
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    if (lang === 'en') translateRoots(mutationRoots(mutations));
   });
 
   function restoreHebrewUi() {
-    translating = true;
-    try {
-      const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        if (translatedTextNodes.has(node)) node.nodeValue = translatedTextNodes.get(node);
-      }
-      for (const element of document.querySelectorAll('*')) {
-        const originals = translatedAttrs.get(element);
-        if (originals) for (const [attr, original] of originals) element.setAttribute(attr, original);
-      }
-    } finally {
-      translatedTextNodes = new WeakMap();
-      translatedAttrs = new WeakMap();
-      translating = false;
+    disconnectObserver();
+    const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const previous = translatedTextNodes.get(node);
+      // Do not overwrite a renderer update that has not reached the observer.
+      if (previous && node.nodeValue === previous.rendered) node.nodeValue = previous.source;
     }
+    for (const element of document.querySelectorAll('*')) {
+      const originals = translatedAttrs.get(element);
+      if (!originals) continue;
+      for (const [attr, previous] of originals) {
+        if (element.getAttribute(attr) === previous.rendered) element.setAttribute(attr, previous.source);
+      }
+    }
+    translatedTextNodes = new WeakMap();
+    translatedAttrs = new WeakMap();
   }
 
   function setLanguage(language, direction) {
     const next = normalizeLanguage(language);
-    if (lang === 'en' && next !== 'en') restoreHebrewUi();
+    const previous = lang;
+    if (previous === 'en' && next !== 'en') restoreHebrewUi();
     lang = next;
     const root = document.documentElement;
     root.lang = next;
     root.dir = next === 'en' ? 'ltr' : (direction === 'ltr' ? 'ltr' : 'rtl');
     if (document.body) document.body.dir = root.dir;
-    if (next === 'en' && document.body) {
-      translating = true;
-      try { translateElement(document.body); } finally { translating = false; }
+    if (next === 'en') {
+      // Repeated activation must not rescan the whole document. Process any
+      // queued application changes before disconnecting/reconnecting instead.
+      const roots = previous === 'en'
+        ? mutationRoots(observer.takeRecords())
+        : [document.documentElement];
+      translateRoots(roots);
+    } else {
+      disconnectObserver();
     }
   }
 
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attrs });
   function t(value) {
     return lang === 'en' ? translateText(String(value ?? '')) : String(value ?? '');
   }

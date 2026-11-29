@@ -8,15 +8,28 @@
   const PLUGIN_STORE_DEFAULT_IMAGE_URL = 'https://otzaria.org/logo.webp';
   const PLUGIN_ICON_REFRESH_TOKEN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const PLUGIN_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
+  const PLUGIN_CATALOG_FAILURE_RETRY_MS = 30000;
   const PLUGIN_CATALOG_CACHE_KEY = 'home_page_plugin_icon_catalog_v1';
   const PLUGIN_ICON_LAST_FULL_REFRESH_KEY = 'home_page_plugin_icon_last_full_refresh_v1';
   const PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS = 10 * 24 * 60 * 60 * 1000;
   const DEFAULT_PLUGIN_ICON = 'assets/fluent-icons/puzzle_piece_24_regular.svg';
-  const PLUGIN_IMAGE_MAX_CONCURRENT = 32;
+  const PLUGIN_IMAGE_MAX_CONCURRENT = 4;
   const PLUGIN_IMAGE_LOAD_TIMEOUT_MS = 6500;
+  const PLUGIN_IMAGE_CACHE_LIMIT = 128;
+  const PLUGIN_IMAGE_QUEUE_LIMIT = 64;
   const pluginImageLoads = new Map();
   const pluginImageQueue = [];
+  const pluginImageAborters = new Set();
   let pluginImageActiveLoads = 0;
+  let pluginImageGeneration = 0;
+  let pluginIconObserver = null;
+  let pluginImagesAllowed = false;
+  let pluginCatalogRequest = null;
+  let pluginCatalogRequestGeneration = -1;
+  let pluginCatalogRetryAfter = 0;
+  let pluginInstalledSyncPromise = null;
+  let pluginInstalledSyncPending = null;
+  let activePluginCatalogIterator = null;
   const CARDS_STORAGE_KEY = 'home_page_cards_v1';
   const CARDS_SCHEMA_VERSION = 2;
   const CARDS_QUARANTINE_KEY = 'home_page_cards_quarantine_v1';
@@ -126,6 +139,8 @@
   const contentBookCountsList = document.getElementById('content-book-counts-list');
   const contentSearchResults = document.getElementById('content-search-results');
   const contentSearchLoadMore = document.getElementById('content-search-load-more');
+  const contentSearchPrevious = document.getElementById('content-search-previous');
+  const contentSearchPageStatus = document.getElementById('content-search-page-status');
   const contentAnyOrder = document.getElementById('content-any-order');
   const contentRegexEnabled = document.getElementById('content-regex-enabled');
   const contentRegexOptions = document.getElementById('content-regex-options');
@@ -180,7 +195,9 @@
   let currentBooks = [];
   let activeResultIndex = -1;
   let cards = [];
-  let cardsSaveChain = Promise.resolve();
+  let activeCardsSave = null;
+  let pendingCardsSave = null;
+  let cardsSaveRevision = 0;
   let cardsFutureStorageBlocked = false;
   let editingCardId = null;
   let editingCardBooks = [];
@@ -192,7 +209,46 @@
   let libraryTreeCache = null;
   let libraryTreePromise = null;
   let libraryTreeSequence = 0;
+  const LIBRARY_CACHE_TTL_MS = 5 * 60 * 1000;
+  const LIBRARY_PATH_MAX_BOOKS = 100000;
+  const LIBRARY_PATH_MAX_CHARACTERS = 16 * 1024 * 1024;
+  const METADATA_CACHE_LIMIT = 256;
+  const METADATA_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+  const METADATA_MAX_CONCURRENT = 4;
+  const METADATA_QUEUE_LIMIT = 64;
+  let libraryTreeExpiresAt = 0;
+  let libraryTreeUnavailable = false;
+  let libraryTreeRetryAfter = 0;
+  let libraryMetadataBytes = 0;
+  let libraryMetadataActive = 0;
+  const libraryMetadataCache = new Map();
+  const libraryMetadataPending = new Map();
+  const libraryMetadataQueue = [];
+  let runtimeGeneration = 0;
+  let runtimePaused = false;
+  let permissionsRevision = 0;
+  let referenceFinderSettingsPromise = null;
+  let referenceFinderSettingsRevision = 0;
   let contentSearchSequence = 0;
+  const CONTENT_PAGE_MAX_ROWS = 200;
+  const CONTENT_PAGE_CACHE_LIMIT = 3;
+  const CONTENT_RENDER_ROWS_PER_FRAME = 12;
+  const CONTENT_RENDER_BUDGET_MS = 6;
+  const CONTENT_PAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+  let contentSearchOperation = null;
+  let contentSearchHostVersion = '';
+  let nativeAnyOrderSupported = null;
+  const contentHighlightPlans = new Map();
+  let contentSettingsReadyPromise = null;
+  let contentHistoryReadyPromise = null;
+  let contentSettingsRevision = 0;
+  let contentHistoryRevision = 0;
+  let contentSearchOptionsReady = false;
+  let contentSettingsLoaded = false;
+  let contentHistoryLoaded = false;
+  const contentSettingsChangedFields = new Set();
+  let contentSettingsInitialForm = null;
+  let contentBookCountsVisibleLimit = 100;
   let activeContentIterator = null;
   let contentSearchRenderQueue = [];
   let contentSearchRenderFrame = 0;
@@ -543,6 +599,12 @@
   let closedBooksMonitorTimer = null;
   let closedBooksMonitorGeneration = 0;
   let closedBooksMonitorRunning = false;
+  let closedBooksMonitorEnabled = false;
+  let closedBooksMonitorDelay = 1500;
+  let closedHistoryRefreshPromise = null;
+  let closedHistoryRefreshPending = null;
+  let readerStatePromise = null;
+  let readerStateRequestGeneration = -1;
   let closedHistoryRenderKey = '';
   let closedHistoryBooks = [];
   let closedHistoryVisibleLimit = 10;
@@ -552,15 +614,34 @@
   // Merely focusing/resuming the plugin must never rebuild the icon DOM: doing
   // so briefly exposes fallbacks and causes the visible icon flash.
   let pluginShortcutsInitializedThisInstance = false;
+  let pluginShortcutsInitializationPromise = null;
+  let pluginShortcutsInitializationGeneration = -1;
 
   function initializeInstalledPluginShortcutsOnce({ allowNetwork = true } = {}) {
-    if (pluginShortcutsInitializedThisInstance) return;
-    pluginShortcutsInitializedThisInstance = true;
-    void loadInstalledPluginShortcuts({ allowNetwork });
+    if (!runtimeBackgroundActive() || pluginShortcutsInitializedThisInstance) return Promise.resolve();
+    if (pluginShortcutsInitializationPromise && pluginShortcutsInitializationGeneration === runtimeGeneration) {
+      return pluginShortcutsInitializationPromise;
+    }
+    const generation = runtimeGeneration;
+    const request = loadInstalledPluginShortcuts({ allowNetwork }).then((loaded) => {
+      if (generation === runtimeGeneration && loaded) pluginShortcutsInitializedThisInstance = true;
+    }).catch((error) => {
+      if (generation === runtimeGeneration && runtimeBackgroundActive()) console.warn('[home-page] Plugin initialization failed', error);
+    });
+    pluginShortcutsInitializationPromise = request;
+    pluginShortcutsInitializationGeneration = generation;
+    void request.finally(() => {
+      if (pluginShortcutsInitializationPromise === request) pluginShortcutsInitializationPromise = null;
+    });
+    return request;
   }
   let grantedPermissions = new Set();
   let cardEditorBaselineSignature = null;
   let unsavedChangesState = false;
+  let desiredUnsavedChangesState = false;
+  let unsavedChangesRequest = null;
+  let unsavedChangesRetryTimer = null;
+  let unsavedChangesRetryAttempts = 0;
   let cardsLoadPromise = null;
   let pendingToolbarBook = null;
   let toolbarActionInProgress = false;
@@ -592,68 +673,106 @@
   });
 
 
-  function navigableOptionButtons(container) {
-    return [...container.querySelectorAll('button:not([disabled])')]
-      .filter((button) => !button.hidden && button.getAttribute('aria-hidden') !== 'true');
+  const comboboxStates = new WeakMap();
+  let comboboxOptionId = 0;
+
+  function comboboxState(container, idPrefix = 'combobox-option') {
+    let state = comboboxStates.get(container);
+    if (!state) {
+      state = { options: [], active: null, rebuild: true, observer: null, prefix: idPrefix, records: [] };
+      // Drain records synchronously before keyboard handling, including changes
+      // that occurred earlier in this same task. Text/ARIA writes are ignored.
+      state.observer = new MutationObserver((records) => state.records.push(...records));
+      state.observer.observe(container, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['disabled', 'hidden', 'aria-hidden']
+      });
+      comboboxStates.set(container, state);
+    }
+    const initialize = (button) => {
+      if (!button.id) button.id = `${state.prefix}-${++comboboxOptionId}`;
+      if (button.getAttribute('role') !== 'option') button.setAttribute('role', 'option');
+      if (!button.hasAttribute('aria-selected')) button.setAttribute('aria-selected', 'false');
+    };
+    const eligible = (button) => button.matches('button') && !button.disabled &&
+      !button.hidden && button.getAttribute('aria-hidden') !== 'true';
+    const mutations = state.records.concat(state.observer.takeRecords());
+    state.records = [];
+    for (const record of mutations) {
+      if (record.type === 'attributes') { state.rebuild = true; continue; }
+      // Descendant text updates do not change the flat option list.
+      if (record.target !== container) {
+        if ([...record.addedNodes, ...record.removedNodes].some((node) =>
+          node.nodeType === 1 && (node.matches?.('button') || node.querySelector?.('button')))) state.rebuild = true;
+        continue;
+      }
+      if (record.removedNodes.length) state.rebuild = true;
+      if (!state.rebuild) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (!node.matches('button')) { state.rebuild = true; break; }
+          initialize(node);
+          if (eligible(node)) state.options.push(node);
+        }
+      }
+    }
+    if (state.rebuild) {
+      state.options = [...container.querySelectorAll('button')];
+      for (const button of state.options) initialize(button);
+      state.options = state.options.filter(eligible);
+      state.rebuild = false;
+    }
+    return state;
   }
 
-  function syncComboboxActiveOption(inputElement, container, activeIndex, idPrefix) {
-    const options = navigableOptionButtons(container);
+  function navigableOptionButtons(container) {
+    return comboboxState(container).options;
+  }
+
+  function syncComboboxActiveOption(inputElement, container, activeIndex, idPrefix, existingState) {
+    const state = existingState || comboboxState(container, idPrefix);
+    const options = state.options;
     const normalizedIndex = options.length && activeIndex >= 0
-      ? Math.min(activeIndex, options.length - 1)
-      : -1;
-
-    options.forEach((option, index) => {
-      if (!option.id) option.id = `${idPrefix}-${index}`;
-      option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', String(index === normalizedIndex));
-      option.classList.toggle('keyboard-active', index === normalizedIndex);
-    });
-
-    const expanded = options.length > 0 && !container.classList.contains('hidden');
-    inputElement.setAttribute('aria-expanded', String(expanded));
-
-    if (normalizedIndex >= 0) {
-      const active = options[normalizedIndex];
-      inputElement.setAttribute('aria-activedescendant', active.id);
-      active.scrollIntoView({ block: 'nearest' });
-    } else {
-      inputElement.removeAttribute('aria-activedescendant');
+      ? Math.min(activeIndex, options.length - 1) : -1;
+    const active = normalizedIndex < 0 ? null : options[normalizedIndex];
+    if (state.active !== active) {
+      if (state.active) {
+        state.active.setAttribute('aria-selected', 'false');
+        state.active.classList.remove('keyboard-active');
+      }
+      if (active) {
+        active.setAttribute('aria-selected', 'true');
+        active.classList.add('keyboard-active');
+        active.scrollIntoView({ block: 'nearest' });
+      }
+      state.active = active;
     }
-
+    const expanded = String(options.length > 0 && !container.classList.contains('hidden'));
+    if (inputElement.getAttribute('aria-expanded') !== expanded) inputElement.setAttribute('aria-expanded', expanded);
+    if (active) {
+      if (inputElement.getAttribute('aria-activedescendant') !== active.id) inputElement.setAttribute('aria-activedescendant', active.id);
+    } else if (inputElement.hasAttribute('aria-activedescendant')) inputElement.removeAttribute('aria-activedescendant');
     return normalizedIndex;
   }
 
   function handleComboboxNavigation(event, inputElement, container, activeIndex, idPrefix) {
     if (event.isComposing) return { handled: false, index: activeIndex };
-    const options = navigableOptionButtons(container);
+    const state = comboboxState(container, idPrefix);
+    const options = state.options;
     if (!options.length) return { handled: false, index: -1 };
-
     let nextIndex = activeIndex;
-    if (event.key === 'ArrowDown') {
-      nextIndex = activeIndex < 0 ? 0 : Math.min(options.length - 1, activeIndex + 1);
-    } else if (event.key === 'ArrowUp') {
-      nextIndex = activeIndex < 0 ? options.length - 1 : Math.max(0, activeIndex - 1);
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = options.length - 1;
-    } else if (event.key === 'Enter' && activeIndex >= 0 && options[activeIndex]) {
+    if (event.key === 'ArrowDown') nextIndex = activeIndex < 0 ? 0 : Math.min(options.length - 1, activeIndex + 1);
+    else if (event.key === 'ArrowUp') nextIndex = activeIndex < 0 ? options.length - 1 : Math.max(0, activeIndex - 1);
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = options.length - 1;
+    else if (event.key === 'Enter' && activeIndex >= 0 && options[activeIndex]) {
       event.preventDefault();
       options[activeIndex].click();
       return { handled: true, index: activeIndex };
-    } else if (event.key === 'Escape' && activeIndex >= 0) {
-      event.preventDefault();
-      nextIndex = -1;
-    } else {
-      return { handled: false, index: activeIndex };
-    }
-
+    } else if (event.key === 'Escape' && activeIndex >= 0) nextIndex = -1;
+    else return { handled: false, index: activeIndex };
     event.preventDefault();
-    return {
-      handled: true,
-      index: syncComboboxActiveOption(inputElement, container, nextIndex, idPrefix)
-    };
+    return { handled: true, index: syncComboboxActiveOption(inputElement, container, nextIndex, idPrefix, state) };
   }
 
   function readContentSettingsFromForm() {
@@ -677,13 +796,14 @@
       regexCaseSensitive: contentRegexCaseSensitive.checked === true,
       optionsByMode: {
         ...contentOptionsByMode,
-        ...(selectedContentMode === 'fuzzy' ? {} : { [selectedContentMode]: readVisibleContentOptions() })
+        ...(selectedContentMode === 'fuzzy' ? {} : { [selectedContentMode]: { ...(contentOptionsByMode[selectedContentMode] || {}) } })
       },
       scope: contentScope
     };
   }
 
   function readVisibleContentOptions() {
+    if (contentWordOptions.dataset.mode !== selectedContentMode) return { ...(contentOptionsByMode[selectedContentMode] || {}) };
     return Object.fromEntries([...contentWordOptions.querySelectorAll('.content-option-chip')]
       .map((chip) => [chip.dataset.option, chip.getAttribute('aria-pressed') === 'true']));
   }
@@ -695,6 +815,7 @@
   }
 
   function renderContentWordOptions(selected = {}) {
+    contentWordOptions.dataset.mode = selectedContentMode;
     contentWordOptions.replaceChildren();
     for (const option of availableContentWordOptions[selectedContentMode] || []) {
       const chip = document.createElement('button');
@@ -730,14 +851,18 @@
   }
 
   function ensurePerQueryState() {
-    const positiveQuery = contentSearchInput.value.trim();
-    const negativeQuery = contentSettingElements.negativeQuery.value.trim();
-    if (!contentPerQueryState.positive || contentPerQueryState.positive.query !== positiveQuery) {
-      contentPerQueryState.positive = freshPerQuerySide(positiveQuery);
-    }
-    if (!contentPerQueryState.negative || contentPerQueryState.negative.query !== negativeQuery) {
-      contentPerQueryState.negative = freshPerQuerySide(negativeQuery);
-    }
+    const update = (previous, query) => {
+      const words = splitSearchWords(query);
+      if (previous && previous.words.length === words.length && previous.words.every((word, index) => word === words[index])) {
+        // Whitespace/quote normalization alone does not change the word editor
+        // or discard its alternatives, spacing, focus and per-word settings.
+        previous.query = query;
+        return previous;
+      }
+      return { query, words, wordOptions: {}, alternativeWords: {}, customSpacing: {} };
+    };
+    contentPerQueryState.positive = update(contentPerQueryState.positive, contentSearchInput.value.trim());
+    contentPerQueryState.negative = update(contentPerQueryState.negative, contentSettingElements.negativeQuery.value.trim());
     return contentPerQueryState;
   }
 
@@ -817,14 +942,31 @@
     });
   }
 
+  let expertRenderedPositive = null;
+  let expertRenderedNegative = null;
+  let expertRenderedGlobalSignature = '';
   function renderExpertSearchEditors() {
     const state = ensurePerQueryState();
-    renderPerWordEditor(contentPerWordOptions, state.positive, false);
-    renderOptionChips(contentNegativeOptions, contentNegativeGlobalOptions, (option, value) => {
-      if (value) contentNegativeGlobalOptions[option] = true; else delete contentNegativeGlobalOptions[option];
-      void saveContentSearchSettings();
-    });
-    renderPerWordEditor(contentNegativePerWordOptions, state.negative, true);
+    if (contentSettingsPanel.classList.contains('hidden')) return;
+    if (!contentPerWordFieldset.classList.contains('is-unavailable') && expertRenderedPositive !== state.positive) {
+      renderPerWordEditor(contentPerWordOptions, state.positive, false);
+      expertRenderedPositive = state.positive;
+    }
+    if (!contentNegativeFieldset.classList.contains('is-unavailable')) {
+      const signature = JSON.stringify([availableContentWordOptions.advanced, contentNegativeGlobalOptions]);
+      if (signature !== expertRenderedGlobalSignature) {
+        renderOptionChips(contentNegativeOptions, contentNegativeGlobalOptions, (option, value) => {
+          if (value) contentNegativeGlobalOptions[option] = true; else delete contentNegativeGlobalOptions[option];
+          expertRenderedGlobalSignature = JSON.stringify([availableContentWordOptions.advanced, contentNegativeGlobalOptions]);
+          void saveContentSearchSettings();
+        });
+        expertRenderedGlobalSignature = signature;
+      }
+      if (expertRenderedNegative !== state.negative) {
+        renderPerWordEditor(contentNegativePerWordOptions, state.negative, true);
+        expertRenderedNegative = state.negative;
+      }
+    }
   }
 
   function populateSelectFromCapabilities(select, values, labels, fallback) {
@@ -860,7 +1002,7 @@
     const fuzzyMax = Math.max(0, Number(contentSearchCapabilities.fuzzyMaxDistance) || 2);
     contentSettingElements.distance.max = fuzzy ? String(fuzzyMax) : '30';
     if (fuzzy && Number(contentSettingElements.distance.value) > fuzzyMax) contentSettingElements.distance.value = String(fuzzyMax);
-    contentSettingElements.limit.max = String(Math.max(1, Number(contentSearchCapabilities.maxLimit) || 500));
+    contentSettingElements.limit.max = String(Math.min(CONTENT_PAGE_MAX_ROWS, Math.max(1, Number(contentSearchCapabilities.maxLimit) || 500)));
     contentNegativeDistanceLabel.textContent = contentSettingElements.negativeProximityScope.value === 'wordDistance' ? 'מרווח בשלילה' : 'מרחק בשלילה';
     contentModeHelp.textContent = fuzzy
       ? 'אותו מצב מקורב של אוצריא. אינו מקבל אפשרויות מילה או פרמטרים מתקדמים.'
@@ -873,7 +1015,15 @@
       button.disabled = !supported;
       button.setAttribute('aria-pressed', String(button.dataset.mode === selectedContentMode));
     });
-    if (options) renderContentWordOptions(options);
+    if (options) contentOptionsByMode[selectedContentMode] = { ...options };
+    if (!contentSettingsPanel.classList.contains('hidden') && !fuzzy) {
+      const selected = contentOptionsByMode[selectedContentMode] || {};
+      const signature = JSON.stringify([selectedContentMode, availableContentWordOptions[selectedContentMode], selected]);
+      if (contentWordOptions.dataset.signature !== signature) {
+        renderContentWordOptions(selected);
+        contentWordOptions.dataset.signature = signature;
+      }
+    }
     if (advanced) renderExpertSearchEditors();
   }
 
@@ -900,6 +1050,7 @@
   }
 
   function addUniqueScopeValue(key, value) {
+    contentSettingsChangedFields.add('scope');
     if (key === 'books') {
       const identity = numericBookId(value.id) !== null ? `id:${numericBookId(value.id)}:${value.type || ''}` : `book:${value.bookId}:${value.type || ''}`;
       if (!contentScope.books.some((book) => (numericBookId(book.id) !== null ? `id:${numericBookId(book.id)}:${book.type || ''}` : `book:${book.bookId}:${book.type || ''}`) === identity)) {
@@ -925,8 +1076,9 @@
     for (const card of cards) {
       const option = document.createElement('option');
       option.value = String(card.id);
-      const suffix = card.hiddenFromHome ? ' (מוסתר מדף הבית)' : '';
-      option.textContent = card.books.length ? `${card.name}${suffix}` : `${card.name}${suffix} (ללא ספרים)`;
+      const suffix = card.hiddenFromHome ? ` ${window.HomeI18n?.t('(מוסתר מדף הבית)') || '(מוסתר מדף הבית)'}` : '';
+      option.dataset.i18nSkip = '';
+      option.textContent = card.books.length ? `${card.name}${suffix}` : `${card.name}${suffix} ${window.HomeI18n?.t('(ללא ספרים)') || '(ללא ספרים)'}`;
       option.disabled = !card.books.length;
       contentScopeCard.append(option);
     }
@@ -955,7 +1107,7 @@
       chip.type = 'button';
       chip.className = 'content-scope-chip';
       chip.textContent = `${chipData.label} ×`;
-      chip.addEventListener('click', () => { chipData.remove(); renderContentScope(); void saveContentSearchSettings(); });
+      chip.addEventListener('click', () => { contentSettingsChangedFields.add('scope'); chipData.remove(); renderContentScope(); void saveContentSearchSettings(); });
       contentScopeChips.append(chip);
     }
     // "כל התקופות" is the empty era value, therefore it is explicitly no filter.
@@ -976,6 +1128,7 @@
     button.type = 'button';
     button.className = 'content-scope-result';
     title.textContent = label;
+    if (typeof action === 'function') title.dataset.i18nSkip = '';
     subtitle.textContent = detail;
     button.append(title, subtitle);
     if (typeof action === 'function') button.addEventListener('click', action);
@@ -993,7 +1146,8 @@
     if (query.length < 2) return;
     try {
       const found = normalizeBooks(unwrapHostResponse(await window.Otzaria.call('library.findBooks', { query, limit: 12 })));
-      const books = await Promise.all(found.map(enrichBookMetadata));
+      if (sequence !== contentScopeSearchSequence || pluginSuspended || document.visibilityState === 'hidden') return;
+      const books = await enrichVisibleBooks(found, () => sequence === contentScopeSearchSequence && !pluginSuspended && document.visibilityState !== 'hidden', ['type', 'categoryPath', 'authors']);
       if (sequence !== contentScopeSearchSequence) return;
       const seenAuthors = new Set();
       const seenCategories = new Set();
@@ -1051,7 +1205,7 @@
     merged.wordMatchCount = Math.min(30, Math.max(1, Number(merged.wordMatchCount) || 2));
     merged.distance = Math.min(selectedContentMode === 'fuzzy' ? contentSearchCapabilities.fuzzyMaxDistance : 30, Math.max(0, Number(merged.distance) || 0));
     merged.negativeDistance = Math.min(30, Math.max(0, Number(merged.negativeDistance) || 0));
-    merged.limit = Math.min(contentSearchCapabilities.maxLimit, Math.max(1, Number(merged.limit) || 100));
+    merged.limit = Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit, Math.max(1, Number(merged.limit) || 100));
     contentSettingElements.wordMatchMode.value = merged.wordMatchMode;
     contentSettingElements.wordMatchCount.value = String(merged.wordMatchCount);
     contentSettingElements.proximityScope.value = merged.proximityScope;
@@ -1136,15 +1290,62 @@
     }
   }
 
-  async function loadContentSearchSettings() {
-    try {
-      const response = await window.Otzaria.call('storage.get', {
-        key: CONTENT_SEARCH_SETTINGS_KEY
-      });
-      applyContentSettingsToForm(unwrapHostResponse(response));
-    } catch {
-      applyContentSettingsToForm(defaultContentSearchSettings);
+  function ensureContentSearchReady() {
+    if (contentSettingsReadyPromise) return contentSettingsReadyPromise;
+    contentSettingsInitialForm = cloneData(readContentSettingsFromForm());
+    // Neither the title finder nor cards/history wait for this lazy branch.
+    contentSettingsReadyPromise = Promise.all([
+      loadContentSearchOptions(),
+      window.Otzaria.call('storage.get', { key: CONTENT_SEARCH_SETTINGS_KEY })
+        .then(unwrapHostResponse).catch(() => null)
+    ]).then(([, saved]) => {
+      const current = readContentSettingsFromForm();
+      const merged = { ...defaultContentSearchSettings, ...(saved && typeof saved === 'object' ? saved : {}) };
+      for (const field of contentSettingsChangedFields) merged[field] = current[field];
+      applyContentSettingsToForm(merged);
+      contentSettingsLoaded = true;
+      contentSearchOptionsReady = true;
+      if (contentSettingsRevision) void saveContentSearchSettings();
+    });
+    return contentSettingsReadyPromise;
+  }
+
+  function loadContentSearchSettings() { return ensureContentSearchReady(); }
+
+  const contentStorageWriters = new Map();
+  function queueLatestContentStorage(key, value) {
+    let writer = contentStorageWriters.get(key);
+    if (!writer) {
+      writer = { pending: null, running: null, activeSignature: null, writtenSignature: null };
+      contentStorageWriters.set(key, writer);
     }
+    const signature = JSON.stringify(value);
+    if (signature === (writer.pending?.signature ?? writer.activeSignature ?? writer.writtenSignature)) return writer.running || Promise.resolve();
+    writer.pending = { signature, value: JSON.parse(signature) };
+    const drain = () => {
+      writer.running = (async () => {
+        while (writer.pending) {
+          const next = writer.pending;
+          writer.pending = null;
+          writer.activeSignature = next.signature;
+          try {
+            await window.Otzaria.call('storage.set', { key, value: next.value });
+            writer.writtenSignature = next.signature;
+          } catch (error) {
+            // A failed write must not poison the later latest-state write.
+            console.warn('[home-page] Search preferences could not be saved', error);
+          } finally { writer.activeSignature = null; }
+        }
+      })().finally(() => {
+        writer.running = null;
+        // A caller may enqueue after the inner loop resolves but before this
+        // finalizer runs. Keep its receipt attached to the next drain.
+        if (writer.pending) return drain();
+      });
+      return writer.running;
+    };
+    if (!writer.running) drain();
+    return writer.running;
   }
 
   function normalizeContentSearchHistory(value) {
@@ -1160,32 +1361,28 @@
       .slice(0, CONTENT_SEARCH_HISTORY_LIMIT);
   }
 
-  async function loadContentSearchHistory() {
-    try {
-      const response = await window.Otzaria.call('storage.get', {
-        key: CONTENT_SEARCH_HISTORY_KEY
-      });
-      contentSearchHistory = normalizeContentSearchHistory(unwrapHostResponse(response));
-    } catch (error) {
-      contentSearchHistory = [];
-      console.warn('[home-page] Content search history could not be loaded', error);
-    }
-    renderContentSearchHistory();
+  function ensureContentSearchHistoryReady() {
+    if (contentHistoryReadyPromise) return contentHistoryReadyPromise;
+    const revision = contentHistoryRevision;
+    contentHistoryReadyPromise = (async () => {
+      try {
+        const response = await window.Otzaria.call('storage.get', { key: CONTENT_SEARCH_HISTORY_KEY });
+        const saved = normalizeContentSearchHistory(unwrapHostResponse(response));
+        contentSearchHistory = revision === contentHistoryRevision ? saved : normalizeContentSearchHistory([...contentSearchHistory, ...saved]);
+      } catch (error) {
+        console.warn('[home-page] Content search history could not be loaded', error);
+      }
+      contentHistoryLoaded = true;
+      renderContentSearchHistory();
+    })();
+    return contentHistoryReadyPromise;
   }
 
+  function loadContentSearchHistory() { return ensureContentSearchHistoryReady(); }
+
   function saveContentSearchHistory() {
-    const snapshot = [...contentSearchHistory];
-    contentHistorySaveChain = contentHistorySaveChain.then(async () => {
-      try {
-        await window.Otzaria.call('storage.set', {
-          key: CONTENT_SEARCH_HISTORY_KEY,
-          value: { schemaVersion: 1, queries: snapshot }
-        });
-      } catch (error) {
-        console.warn('[home-page] Content search history could not be saved', error);
-      }
-    });
-    return contentHistorySaveChain;
+    contentHistoryRevision += 1;
+    return queueLatestContentStorage(CONTENT_SEARCH_HISTORY_KEY, { schemaVersion: 1, queries: contentSearchHistory });
   }
 
   function closeContentSearchHistory() {
@@ -1244,14 +1441,9 @@
   }
 
   function clearContentSearch() {
-    contentSearchSequence += 1;
-    if (activeContentIterator?.return) {
-      try {
-        const closing = activeContentIterator.return();
-        if (closing?.catch) void closing.catch(() => {});
-      } catch {}
-    }
-    activeContentIterator = null;
+    void cancelActiveContentSearch();
+    contentSearchOperation = null;
+    contentHighlightPlans.clear();
     contentSearchEffectiveQuery = '';
     contentSearchBasePayload = null;
     contentSearchInput.value = '';
@@ -1267,19 +1459,17 @@
     contentSearchInput.focus();
   }
 
-  async function saveContentSearchSettings() {
-    const snapshot = cloneData(readContentSettingsFromForm());
-    contentSettingsSaveChain = contentSettingsSaveChain.then(async () => {
-      try {
-        await window.Otzaria.call('storage.set', {
-          key: CONTENT_SEARCH_SETTINGS_KEY,
-          value: snapshot
-        });
-      } catch (error) {
-        console.warn('[home-page] Content search settings were not saved', error);
+  function saveContentSearchSettings() {
+    contentSettingsRevision += 1;
+    const current = readContentSettingsFromForm();
+    if (!contentSettingsLoaded) {
+      const initial = contentSettingsInitialForm || defaultContentSearchSettings;
+      for (const field of Object.keys(current)) {
+        if (JSON.stringify(current[field]) !== JSON.stringify(initial[field])) contentSettingsChangedFields.add(field);
       }
-    });
-    return contentSettingsSaveChain;
+      return ensureContentSearchReady();
+    }
+    return queueLatestContentStorage(CONTENT_SEARCH_SETTINGS_KEY, current);
   }
 
   function contentSearchPayload(query, offset = 0) {
@@ -1289,7 +1479,7 @@
       mode: settings.mode,
       order: settings.order,
       grouping: settings.grouping,
-      limit: Math.min(contentSearchCapabilities.maxLimit, settings.limit),
+      limit: Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit, settings.limit),
       offset: Math.max(0, Math.trunc(Number(offset) || 0))
     };
     if (settings.includeBookCounts) payload.includeBookCounts = true;
@@ -1362,139 +1552,178 @@
     return payload;
   }
 
+  function nativeContentSearchHandoff(rawQuery, searchPayload, settings) {
+    // reader.openSearchTab has a narrower contract than search.query. Sorting,
+    // grouping, pagination and counts belong to the host tab's preferences.
+    const allowed = new Set([
+      'mode', 'distance', 'proximityScope', 'wordMatchMode', 'wordMatchCount', 'anyOrder',
+      'options', 'wordOptions', 'negativeQuery', 'negativeOptions', 'negativeWordOptions',
+      'alternativeWords', 'negativeAlternativeWords', 'customSpacing', 'negativeCustomSpacing',
+      'facets', 'categories', 'books', 'authors', 'eras', 'baseBooksOnly'
+    ]);
+    const nativeSettings = Object.fromEntries(Object.entries(cloneData(searchPayload)).filter(([key]) => allowed.has(key)));
+    const hasNegative = Boolean(searchPayload.negativeQuery);
+    if (hasNegative && ((searchPayload.negativeDistance ?? 0) !== (searchPayload.distance ?? 0) ||
+        (searchPayload.negativeProximityScope ?? 'wordDistance') !== (searchPayload.proximityScope ?? 'wordDistance'))) {
+      throw new Error('טאב החיפוש של אוצריא אינו תומך במרחק או בהיקף קרבה נפרדים למילים המוחרגות. יש להשוות אותם להגדרות החיוביות לפני ההעברה.');
+    }
+    if (settings.anyOrder && !settings.regexEnabled) {
+      if (settings.mode === 'fuzzy' || Object.keys(searchPayload.customSpacing || {}).length ||
+          (searchPayload.proximityScope && searchPayload.proximityScope !== 'wordDistance') ||
+          (searchPayload.wordMatchMode && searchPayload.wordMatchMode !== 'all')) {
+        throw new Error('השילוב שנבחר לחיפוש בכל סדר אינו נתמך בטאב החיפוש של אוצריא.');
+      }
+      nativeSettings.anyOrder = true;
+    }
+    let nativeQuery = rawQuery;
+    let autoSearch = true;
+    if (settings.regexEnabled) {
+      // The native engine recognizes /…/, not JavaScript /…/i. Its dialect,
+      // anchors and case rules differ, so hand it off for explicit review.
+      nativeQuery = `/${rawQuery}/`;
+      autoSearch = false;
+      for (const key of Object.keys(nativeSettings)) {
+        if (!['facets', 'categories', 'books', 'authors', 'eras', 'baseBooksOnly'].includes(key)) delete nativeSettings[key];
+      }
+      nativeSettings.mode = 'exact';
+    }
+    const modernKeys = new Set(['anyOrder', 'negativeQuery', 'negativeOptions', 'negativeWordOptions',
+      'alternativeWords', 'negativeAlternativeWords', 'customSpacing', 'negativeCustomSpacing',
+      'facets', 'categories', 'books', 'authors', 'eras', 'baseBooksOnly']);
+    if (contentSearchHostVersion && comparePluginVersions(contentSearchHostVersion, '0.9.98.1') < 0 &&
+        Object.keys(nativeSettings).some((key) => modernKeys.has(key))) {
+      throw new Error('העברת היקף החיפוש והאפשרויות המתקדמות לטאב דורשת אוצריא 0.9.98.1 ומעלה.');
+    }
+    return { query: nativeQuery, autoSearch, settings: nativeSettings };
+  }
+
   async function openNativeContentSearch() {
+    await ensureContentSearchReady();
     const rawQuery = String(contentSearchInput.value || contentSearchEffectiveQuery || '').trim();
     if (!rawQuery) {
       contentSearchInput.focus();
       contentSearchStatus.textContent = t('יש להזין מילות חיפוש תחילה.');
       return;
     }
-
     contentNativeSearchButton.disabled = true;
     try {
-      // Use the same canonical payload builder as search.query so every
-      // configured scope and search option is transferred together.
       await refreshSelectedCardScopeIdentity();
-      const current = readContentSettingsFromForm();
-      const searchPayload = contentSearchPayload(rawQuery, 0);
-      const nativeSettings = { ...cloneData(searchPayload) };
-      delete nativeSettings.query;
-      delete nativeSettings.offset;
-      nativeSettings.limit = Math.min(contentSearchCapabilities.maxLimit, current.limit);
-      if (contentAnyOrder.checked) nativeSettings.anyOrder = true;
-
-      // Native Otzaria search understands slash-delimited regular expressions.
-      let nativeQuery = rawQuery;
-      if (contentRegexEnabled.checked) {
-        nativeQuery = `/${rawQuery}/${contentRegexCaseSensitive.checked ? '' : 'i'}`;
-      }
-
-      const response = await window.Otzaria.call('reader.openSearchTab', {
-        query: nativeQuery,
-        autoSearch: true,
-        settings: nativeSettings
-      });
+      const settings = readContentSettingsFromForm();
+      const payload = nativeContentSearchHandoff(rawQuery, contentSearchPayload(rawQuery, 0), settings);
+      const response = await window.Otzaria.call('reader.openSearchTab', payload);
       if (unwrapHostResponse(response) === false) throw new Error('reader.openSearchTab returned false');
-      contentSearchStatus.textContent = 'החיפוש נפתח באוצריא עם הגדרות החיפוש שנבחרו.';
+      contentSearchStatus.textContent = settings.regexEnabled
+        ? 'ביטוי Regex נפתח לעריכה באוצריא. בדוק את התחביר ואת הרגישות לאותיות לפני הפעלה; למנועים כללים שונים.'
+        : 'החיפוש נפתח באוצריא עם ההיקף והאפשרויות הנתמכות. מיון וקיבוץ נקבעים בהגדרות אוצריא.';
     } catch (error) {
-      contentSearchStatus.textContent = t('לא ניתן לפתוח את החיפוש המובנה של אוצריא.');
-      console.error('[book-home] Native search handoff failed', error);
-    } finally {
-      contentNativeSearchButton.disabled = false;
-    }
+      contentSearchStatus.textContent = `${t('לא ניתן לפתוח את החיפוש המובנה של אוצריא.')} ${t(String(error?.message || error))}`;
+      console.warn('[book-home] Native search handoff failed', error);
+    } finally { contentNativeSearchButton.disabled = false; }
+  }
+
+  function emptyContentSearchMeta(payload = {}) {
+    return {
+      total: null, groupCount: null, truncated: false,
+      limit: payload.limit || 0, offset: payload.offset || 0,
+      facets: [], bookCounts: [], pageResultCount: 0, indexVersion: null
+    };
   }
 
   function resetContentSearchMeta() {
-    contentSearchMeta = {
-      total: null, groupCount: null, truncated: false,
-      limit: 0, offset: 0, facets: [], bookCounts: [], pageResultCount: 0
-    };
+    contentSearchMeta = emptyContentSearchMeta();
+    contentBookCountsVisibleLimit = 100;
     contentBookCountsPanel.classList.add('hidden');
     contentBookCountsPanel.open = false;
     contentBookCountsList.replaceChildren();
     contentSearchLoadMore.classList.add('hidden');
+    contentSearchPrevious.classList.add('hidden');
+    contentSearchPageStatus.textContent = '';
     contentSearchLoadMore.disabled = false;
     contentSearchLoadingMore = false;
   }
 
-  function captureContentSearchChunkMeta(chunk, { appendPage = false } = {}) {
+  function captureContentSearchChunkMeta(chunk, { target = contentSearchMeta } = {}) {
     if (!chunk || typeof chunk !== 'object') return;
-    if (Number.isFinite(Number(chunk.total))) contentSearchMeta.total = Math.max(0, Math.trunc(Number(chunk.total)));
-    if (chunk.groupCount != null && Number.isFinite(Number(chunk.groupCount))) {
-      contentSearchMeta.groupCount = Math.max(0, Math.trunc(Number(chunk.groupCount)));
-    } else if (!appendPage && chunk.groupCount === null) {
-      contentSearchMeta.groupCount = null;
+    for (const name of ['total', 'groupCount', 'limit', 'offset']) {
+      if (chunk[name] != null && Number.isFinite(Number(chunk[name]))) {
+        target[name] = Math.max(name === 'limit' ? 1 : 0, Math.trunc(Number(chunk[name])));
+      }
     }
-    if (chunk.truncated === true) contentSearchMeta.truncated = true;
-    if (Number.isFinite(Number(chunk.limit))) contentSearchMeta.limit = Math.max(1, Math.trunc(Number(chunk.limit)));
-    if (Number.isFinite(Number(chunk.offset))) contentSearchMeta.offset = Math.max(0, Math.trunc(Number(chunk.offset)));
-    if (Array.isArray(chunk.facets)) contentSearchMeta.facets = [...chunk.facets];
-    if (Array.isArray(chunk.bookCounts) && chunk.bookCounts.length) {
-      contentSearchMeta.bookCounts = chunk.bookCounts.map((entry) => ({ ...entry }));
-    }
-    if (Array.isArray(chunk.results)) contentSearchMeta.pageResultCount += chunk.results.length;
+    if (chunk.truncated === true) target.truncated = true;
+    if (Array.isArray(chunk.facets)) target.facets = chunk.facets;
+    if (Array.isArray(chunk.bookCounts)) target.bookCounts = chunk.bookCounts;
+    if (chunk.indexVersion != null) target.indexVersion = String(chunk.indexVersion);
+    if (Array.isArray(chunk.results)) target.pageResultCount += chunk.results.length;
   }
 
   function renderContentBookCounts() {
-    const counts = Array.isArray(contentSearchMeta.bookCounts)
-      ? contentSearchMeta.bookCounts.filter((entry) => Number(entry?.count) > 0)
-      : [];
-    contentBookCountsList.replaceChildren();
-    if (!counts.length) {
-      contentBookCountsPanel.classList.add('hidden');
-      return;
-    }
-    counts.sort((a, b) => Number(b.count) - Number(a.count) ||
-      String(a.title || a.bookId || '').localeCompare(String(b.title || b.bookId || ''), 'he'));
+    const counts = Array.isArray(contentSearchMeta.bookCounts) ? contentSearchMeta.bookCounts : [];
+    contentBookCountsPanel.classList.toggle('hidden', !counts.length);
+    if (!counts.length) { contentBookCountsList.replaceChildren(); return; }
     contentBookCountsSummary.textContent = `פירוט לפי ספר (${counts.length})`;
+    // Closed details do not sort or construct rows. Only the visible slice is
+    // materialized even after the user opens a very large count breakdown.
+    if (!contentBookCountsPanel.open) return;
+    const ordered = counts.filter((entry) => Number(entry?.count) > 0).sort((a, b) =>
+      Number(b.count) - Number(a.count) || String(a.title || a.bookId || '').localeCompare(String(b.title || b.bookId || ''), uiLocale()));
     const fragment = document.createDocumentFragment();
-    for (const entry of counts) {
+    for (const entry of ordered.slice(0, contentBookCountsVisibleLimit)) {
       const row = document.createElement('div');
       row.className = 'content-search-book-count-row';
       const title = document.createElement('span');
-      const count = document.createElement('span');
+      title.dataset.i18nSkip = '';
       title.textContent = String(entry.title || entry.bookId || 'ספר');
+      const count = document.createElement('span');
       count.textContent = Number(entry.count).toLocaleString(uiLocale());
       row.append(title, count);
       fragment.append(row);
     }
-    contentBookCountsList.append(fragment);
-    contentBookCountsPanel.classList.remove('hidden');
+    if (ordered.length > contentBookCountsVisibleLimit) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'secondary compact';
+      more.textContent = 'הצג עוד 100 ספרים';
+      more.addEventListener('click', () => { contentBookCountsVisibleLimit += 100; renderContentBookCounts(); });
+      fragment.append(more);
+    }
+    contentBookCountsList.replaceChildren(fragment);
   }
 
   function contentSearchSummaryText() {
-    const shown = contentSearchResultKeys.size;
+    const shown = contentSearchOperation?.pageResults.length || 0;
     const parts = [];
-    if (Number.isFinite(contentSearchMeta.total)) {
-      parts.push(`נמצאו ${contentSearchMeta.total.toLocaleString(uiLocale())} תוצאות`);
-    } else if (shown) {
-      parts.push(`הוצגו ${shown.toLocaleString(uiLocale())} תוצאות`);
-    }
-    if (Number.isFinite(contentSearchMeta.groupCount)) {
-      parts.push(`${contentSearchMeta.groupCount.toLocaleString(uiLocale())} קבוצות`);
-    }
-    if (contentSearchMeta.truncated) {
-      parts.push('החיפוש נחתך על ידי המנוע והתוצאות חלקיות');
-    }
+    if (Number.isFinite(contentSearchMeta.total)) parts.push(`נמצאו ${contentSearchMeta.total.toLocaleString(uiLocale())} תוצאות`);
+    else if (shown) parts.push(`הוצגו ${shown.toLocaleString(uiLocale())} תוצאות`);
+    if (Number.isFinite(contentSearchMeta.groupCount)) parts.push(`${contentSearchMeta.groupCount.toLocaleString(uiLocale())} קבוצות`);
+    if (contentSearchMeta.truncated) parts.push('התוצאות חלקיות בגלל מגבלת החיפוש');
     return parts.join(' · ');
   }
 
+  function contentSearchCanLoadNext() {
+    const operation = contentSearchOperation;
+    if (!operation || !operation.pageResults.length || !operation.pageComplete) return false;
+    const next = operation.pageOffset + operation.pageSize;
+    if (operation.localResults) return next < operation.localResults.length;
+    const total = contentSearchMeta.groupCount ?? contentSearchMeta.total;
+    const belowTotal = Number.isFinite(total) ? next < total : contentSearchMeta.pageResultCount >= operation.pageSize;
+    // A truncated engine scan may still have additional already-known hits to
+    // page through. Truncation is reported separately from pagination.
+    return next < contentSearchCapabilities.maxResultWindow && belowTotal;
+  }
+
   function updateContentSearchPagination() {
-    const shown = contentSearchResultKeys.size;
-    const limit = contentSearchMeta.limit ||
-      Math.min(contentSearchCapabilities.maxLimit, readContentSettingsFromForm().limit);
-    const offset = contentSearchMeta.offset || 0;
-    const effectiveTotal = Number.isFinite(contentSearchMeta.groupCount)
-      ? contentSearchMeta.groupCount : contentSearchMeta.total;
-    const withinWindow = offset + limit < contentSearchCapabilities.maxResultWindow;
-    const hasMore = Number.isFinite(effectiveTotal)
-      ? shown < effectiveTotal
-      : contentSearchMeta.pageResultCount >= limit;
-    const canLoadMore = !contentSearchMeta.truncated && withinWindow && hasMore && shown > 0;
-    // Remaining pages are normally loaded automatically. Keep this control hidden;
-    // loadMoreContentSearchResults remains as a defensive/manual fallback path.
-    contentSearchLoadMore.classList.add('hidden');
-    contentSearchLoadMore.disabled = contentSearchLoadingMore || !canLoadMore;
+    const operation = contentSearchOperation;
+    const canNext = contentSearchCanLoadNext();
+    const canPrevious = Boolean(operation && operation.pageOffset > 0 && operation.pageComplete);
+    contentSearchLoadMore.classList.toggle('hidden', !canNext);
+    contentSearchPrevious.classList.toggle('hidden', !canPrevious);
+    const changedQuery = operation && contentSearchInput.value.trim() !== operation.inputQuery;
+    contentSearchLoadMore.disabled = contentSearchLoadingMore || !canNext || Boolean(changedQuery);
+    contentSearchPrevious.disabled = contentSearchLoadingMore || !canPrevious || Boolean(changedQuery);
+    const count = operation?.pageResults.length || 0;
+    contentSearchPageStatus.textContent = count
+      ? `עמוד ${Math.floor(operation.pageOffset / operation.pageSize) + 1} · ${count} תוצאות בעמוד`
+      : '';
   }
 
   function renderContentSearchMeta() {
@@ -1506,23 +1735,21 @@
 
   function contentSearchResultKey(result) {
     const id = numericBookId(result?.id);
-    const identity = id !== null
+    const identity = result?.bookUid ? `uid:${result.bookUid}` : id !== null
       ? `${String(result?.source || '')}:${String(result?.type || '')}:${id}`
       : `${String(result?.source || '')}:${String(result?.type || '')}:${String(result?.bookId || result?.book || '')}`;
     return JSON.stringify([
       identity,
       Math.max(0, Number(result?.index) || 0),
       String(result?.reference || ''),
-      String(result?.text || '')
+      String(result?.text || ''),
+      result?.matchOffset ?? null
     ]);
   }
 
   function appendContentResults(found) {
     const fragment = document.createDocumentFragment();
     for (const result of Array.isArray(found) ? found : []) {
-      const resultKey = contentSearchResultKey(result);
-      if (contentSearchResultKeys.has(resultKey)) continue;
-      contentSearchResultKeys.add(resultKey);
       const button = document.createElement('button');
       const title = document.createElement('span');
       const ref = document.createElement('span');
@@ -1530,6 +1757,7 @@
       const snippet = document.createElement('span');
       button.type = 'button';
       button.className = 'content-result';
+      button.id = `content-result-option-${contentSearchOperation?.sessionId || 0}-${(contentSearchOperation?.pageOffset || 0) + contentSearchResults.children.length + fragment.childNodes.length}`;
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', 'false');
       title.className = 'content-result-title';
@@ -1547,17 +1775,19 @@
         meta.append(mergedBadge);
       }
       snippet.className = 'content-result-snippet';
+      snippet.dataset.i18nSkip = '';
+      ref.dataset.i18nSkip = '';
       appendHighlightedSearchText(
         snippet,
         stripSearchDisplayMarkup(result.text || ''),
-        result.highlightQuery || contentSearchEffectiveQuery || contentSearchInput.value
+        result.highlightQuery ?? (contentSearchEffectiveQuery || contentSearchInput.value)
       );
       button.append(meta, snippet);
       button.addEventListener('click', async () => {
         button.disabled = true;
         const resultSearchPayload = result.openSearchPayload || contentSearchBasePayload;
         const resultSearchQuery = String(
-          result.openSearchQuery || resultSearchPayload?.query || contentSearchEffectiveQuery || contentSearchInput.value || ''
+          result.openSearchQuery ?? resultSearchPayload?.query ?? (contentSearchEffectiveQuery || contentSearchInput.value || '')
         ).trim();
         const payload = {
           index: Math.max(0, Number(result.index) || 0),
@@ -1610,8 +1840,11 @@
 
   function appendHighlightedSearchText(container, text, query) {
     container.replaceChildren();
+    const cacheKey = String(query || '');
+    let pattern = contentHighlightPlans.get(cacheKey);
+    if (pattern === undefined) {
     const words = [...new Set(
-      String(query || '')
+      cacheKey
         .normalize('NFKC')
         .replace(/[״”]/gu, '"')
         .replace(/[׳’]/gu, "'")
@@ -1619,11 +1852,12 @@
         .map((word) => word.trim())
         .filter(Boolean)
     )].sort((left, right) => right.length - left.length);
-    if (!words.length) {
-      container.textContent = text;
-      return;
+    pattern = words.length ? new RegExp(`(${words.map(escapeSearchRegExp).join('|')})`, 'giu') : null;
+    contentHighlightPlans.set(cacheKey, pattern);
+    if (contentHighlightPlans.size > 16) contentHighlightPlans.delete(contentHighlightPlans.keys().next().value);
     }
-    const pattern = new RegExp(`(${words.map(escapeSearchRegExp).join('|')})`, 'giu');
+    if (!pattern) { container.textContent = text; return; }
+    pattern.lastIndex = 0;
     let offset = 0;
     for (const match of String(text).matchAll(pattern)) {
       if (match.index > offset) {
@@ -1664,13 +1898,15 @@
 
 
 
-  async function refreshSelectedCardScopeIdentity() {
+  async function refreshSelectedCardScopeIdentity(sequence) {
     const selectedId = String(contentScope.cardId || '').trim();
     if (!selectedId) return;
     const cardIndex = cards.findIndex((card) => String(card.id) === selectedId);
     if (cardIndex < 0 || !cards[cardIndex]?.books?.length) return;
     const before = cards[cardIndex].books;
-    const resolved = await resolveCardBooksCanonical(before);
+    const resolved = await resolveCardBooksCanonical(before, { isCurrent: () => sequence == null || isCurrentContentSearch(sequence) });
+    if (sequence != null && sequence !== contentSearchSequence) return;
+    if (cards[cardIndex]?.books !== before || String(cards[cardIndex]?.id) !== selectedId) return;
     if (JSON.stringify(resolved) === JSON.stringify(before)) return;
     cards[cardIndex] = { ...cards[cardIndex], books: resolved, updatedAt: new Date().toISOString() };
     renderCards();
@@ -1680,34 +1916,89 @@
     }
   }
 
+  function isCurrentContentSearch(sequence) {
+    return sequence === contentSearchSequence && contentSearchOperation?.sequence === sequence &&
+      !contentSearchOperation.cancelled && !pluginSuspended && document.visibilityState !== 'hidden';
+  }
+
+  function awaitContentSearchTask(promise, sequence) {
+    if (!isCurrentContentSearch(sequence)) return Promise.reject(new Error('Search cancelled'));
+    const operation = contentSearchOperation;
+    return new Promise((resolve, reject) => {
+      const cancel = () => reject(new Error('Search cancelled'));
+      operation.cancelWaiters.add(cancel);
+      Promise.resolve(promise).then(resolve, reject).finally(() => operation.cancelWaiters.delete(cancel));
+    });
+  }
+
+  function closeContentIterator(iterator, operation) {
+    if (!iterator || operation?.closedStreams.has(iterator)) return;
+    operation?.closedStreams.add(iterator);
+    operation?.streams.delete(iterator);
+    try {
+      const closing = iterator.return?.();
+      if (closing?.catch) void closing.catch(() => {});
+    } catch {}
+  }
+
+  function newContentSearchOperation(query) {
+    void cancelActiveContentSearch();
+    const sequence = contentSearchSequence;
+    contentSearchOperation = {
+      sequence, sessionId: sequence, inputQuery: query, query, cancelled: false,
+      streams: new Set(), closedStreams: new WeakSet(), workers: new Set(), timers: new Set(), cancelWaiters: new Set(),
+      pageResults: [], pages: new Map(), fingerprints: new Map(),
+      pageOffset: 0, pageSize: 100, localResults: null, localMeta: null,
+      basePayload: null, expectedTotal: null, expectedIndexVersion: null, pageComplete: false
+    };
+    contentHighlightPlans.clear();
+    return contentSearchOperation;
+  }
+
+  function scheduleContentSearchRender() {
+    if (!contentSearchRenderFrame && contentSearchRenderQueue.length) {
+      contentSearchRenderFrame = requestAnimationFrame(flushContentSearchRenderQueue);
+    }
+  }
+
   function flushContentSearchRenderQueue() {
     contentSearchRenderFrame = 0;
-    const queued = contentSearchRenderQueue;
-    contentSearchRenderQueue = [];
-    for (const entry of queued) {
+    if (!isCurrentContentSearch(contentSearchSequence)) { resetContentSearchRenderQueue(); return; }
+    const started = performance.now();
+    let rendered = 0;
+    while (contentSearchRenderQueue.length && rendered < CONTENT_RENDER_ROWS_PER_FRAME) {
+      const entry = contentSearchRenderQueue.shift();
       if (entry.sequence !== contentSearchSequence) continue;
-      appendContentResults(entry.results);
+      appendContentResults([entry.result]);
+      rendered += 1;
+      if (performance.now() - started >= CONTENT_RENDER_BUDGET_MS) break;
     }
+    window.HomeDiagnostics?.sample('search.render', performance.now() - started);
+    window.HomeDiagnostics?.gauge('search.renderQueue', contentSearchRenderQueue.length);
+    window.HomeDiagnostics?.gauge('search.results', contentSearchOperation?.pageResults.length || 0);
+    if (contentSearchRenderQueue.length) { scheduleContentSearchRender(); return; }
     const waiters = contentSearchRenderWaiters;
     contentSearchRenderWaiters = [];
     for (const resolve of waiters) resolve();
   }
 
   function queueContentSearchResults(results, sequence, searchPayload = contentSearchBasePayload) {
-    if (!Array.isArray(results) || !results.length || sequence !== contentSearchSequence) return;
-    const snapshot = searchPayload ? cloneData(searchPayload) : null;
-    const resultsWithSearchContext = results.map((result) => ({
-      ...result,
-      ...(snapshot ? { openSearchPayload: snapshot } : {})
-    }));
-    contentSearchRenderQueue.push({ results: resultsWithSearchContext, sequence });
-    if (!contentSearchRenderFrame) {
-      contentSearchRenderFrame = requestAnimationFrame(flushContentSearchRenderQueue);
+    if (!Array.isArray(results) || !results.length || !isCurrentContentSearch(sequence)) return;
+    const operation = contentSearchOperation;
+    for (const result of results) {
+      if (operation.pageResults.length >= operation.pageSize) break;
+      const key = contentSearchResultKey(result);
+      if (contentSearchResultKeys.has(key)) continue;
+      contentSearchResultKeys.add(key);
+      const row = result.openSearchPayload || !searchPayload ? result : { ...result, openSearchPayload: searchPayload };
+      operation.pageResults.push(row);
+      contentSearchRenderQueue.push({ result: row, sequence });
     }
+    scheduleContentSearchRender();
   }
 
   function waitForContentSearchRender(sequence) {
-    if (sequence !== contentSearchSequence) return Promise.resolve();
+    if (!isCurrentContentSearch(sequence)) return Promise.resolve();
     if (!contentSearchRenderFrame && !contentSearchRenderQueue.length) return Promise.resolve();
     return new Promise((resolve) => contentSearchRenderWaiters.push(resolve));
   }
@@ -1721,39 +2012,141 @@
     for (const resolve of waiters) resolve();
   }
 
-  async function runCorrectedContentSearch(query, sequence) {
-    await refreshSelectedCardScopeIdentity();
-    if (sequence !== contentSearchSequence) return;
-    contentSearchBasePayload = contentSearchPayload(query);
-    const iterable = window.Otzaria.call('search.query', contentSearchBasePayload);
-    if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-      throw new Error('search.query stream is unavailable');
+  function freezeContentSearchPayload(payload) {
+    const snapshot = cloneData(payload);
+    const freeze = (value) => {
+      if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) freeze(child);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    return freeze(snapshot);
+  }
+
+  function prepareContentSearchPage(offset, meta) {
+    resetContentSearchRenderQueue();
+    contentSearchResults.replaceChildren();
+    contentSearchResultKeys = new Set();
+    contentSearchOperation.pageResults = [];
+    contentSearchOperation.pageOffset = offset;
+    contentSearchOperation.pageComplete = false;
+    contentSearchMeta = meta;
+    activeContentResultIndex = -1;
+    contentSearchResults.classList.add('hidden');
+    syncComboboxActiveOption(contentSearchInput, contentSearchResults, -1, 'content-result-option');
+  }
+
+  function contentPageFingerprint(rows) {
+    // Store only small fingerprints of previous pages, never their text or DOM.
+    let hash = 2166136261;
+    for (const row of rows) {
+      const key = contentSearchResultKey(row);
+      for (let index = 0; index < key.length; index += 1) hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
     }
-    const iterator = iterable[Symbol.asyncIterator]();
-    activeContentIterator = iterator;
-    while (true) {
-      const step = await iterator.next();
-      if (step.done || sequence !== contentSearchSequence) break;
-      const chunk = step.value || {};
-      captureContentSearchChunkMeta(chunk);
-      queueContentSearchResults(chunk.results, sequence, contentSearchBasePayload);
+    return (hash >>> 0).toString(16);
+  }
+
+  function saveContentSearchPage(operation, meta) {
+    const offset = operation.pageOffset;
+    const fingerprint = contentPageFingerprint(operation.pageResults);
+    const previous = operation.fingerprints.get(offset);
+    const total = meta.groupCount ?? meta.total;
+    let repeatsCachedPage = false;
+    if (!operation.localResults) {
+      const keys = new Set(operation.pageResults.map(contentSearchResultKey));
+      for (const [cachedOffset, cached] of operation.pages) {
+        if (cachedOffset !== offset && cached.results.some((row) => keys.has(contentSearchResultKey(row)))) { repeatsCachedPage = true; break; }
+      }
+    }
+    if (repeatsCachedPage || (previous && previous !== fingerprint) ||
+        (offset > 0 && operation.expectedTotal !== null && total !== null && operation.expectedTotal !== total) ||
+        (operation.expectedIndexVersion !== null && meta.indexVersion !== null && operation.expectedIndexVersion !== meta.indexVersion)) {
+      const error = new Error('Search index changed between pages');
+      error.code = 'search_index_changed';
+      throw error;
+    }
+    if (total !== null) operation.expectedTotal = total;
+    if (meta.indexVersion !== null) operation.expectedIndexVersion = meta.indexVersion;
+    operation.fingerprints.set(offset, fingerprint);
+    operation.pages.delete(offset);
+    operation.pages.set(offset, {
+      results: operation.pageResults, meta: { ...meta }, savedAt: Date.now(), scrollTop: 0, activeIndex: -1
+    });
+    while (operation.pages.size > CONTENT_PAGE_CACHE_LIMIT) operation.pages.delete(operation.pages.keys().next().value);
+    // The engine window is bounded; at most one tiny signature per page.
+    while (operation.fingerprints.size > contentSearchCapabilities.maxResultWindow) operation.fingerprints.delete(operation.fingerprints.keys().next().value);
+    window.HomeDiagnostics?.gauge('search.cachedPages', operation.pages.size);
+  }
+
+  async function fetchContentSearchPage(offset, sequence) {
+    if (!isCurrentContentSearch(sequence)) return;
+    const operation = contentSearchOperation;
+    const previous = operation.pages.get(operation.pageOffset);
+    if (previous) {
+      previous.scrollTop = contentSearchResults.scrollTop;
+      previous.activeIndex = activeContentResultIndex;
+    }
+    const cached = operation.pages.get(offset);
+    if (cached && Date.now() - cached.savedAt < CONTENT_PAGE_CACHE_TTL_MS) {
+      operation.pages.delete(offset);
+      operation.pages.set(offset, cached);
+      prepareContentSearchPage(offset, { ...cached.meta });
+      queueContentSearchResults(cached.results, sequence, null);
+      operation.pageComplete = true;
+      await waitForContentSearchRender(sequence);
+      if (!isCurrentContentSearch(sequence)) return;
+      activeContentResultIndex = syncComboboxActiveOption(contentSearchInput, contentSearchResults, cached.activeIndex, 'content-result-option');
+      contentSearchResults.scrollTop = cached.scrollTop;
+      renderContentSearchMeta();
+      return;
+    }
+    if (operation.localResults) {
+      const meta = { ...operation.localMeta, offset, limit: operation.pageSize };
+      const rows = operation.localResults.slice(offset, offset + operation.pageSize);
+      meta.pageResultCount = rows.length;
+      prepareContentSearchPage(offset, meta);
+      queueContentSearchResults(rows, sequence, null);
+      operation.pageComplete = true;
+    } else {
+      const limit = Math.min(operation.pageSize, contentSearchCapabilities.maxResultWindow - offset);
+      if (limit < 1 || !operation.basePayload) return;
+      const payload = freezeContentSearchPayload({ ...operation.basePayload, offset, limit });
+      prepareContentSearchPage(offset, emptyContentSearchMeta(payload));
+      await collectSearchQueryPage(payload, sequence, (chunk) => {
+        captureContentSearchChunkMeta(chunk);
+        queueContentSearchResults(chunk.results, sequence, operation.basePayload);
+      });
+      if (isCurrentContentSearch(sequence)) operation.pageComplete = true;
     }
     await waitForContentSearchRender(sequence);
-    if (sequence === contentSearchSequence) {
-      renderContentSearchMeta();
-      await autoLoadRemainingContentSearchResults(sequence);
-    }
+    if (!isCurrentContentSearch(sequence)) return;
+    saveContentSearchPage(operation, contentSearchMeta);
+    contentSearchResults.scrollTop = 0;
+    renderContentSearchMeta();
+  }
+
+  async function runCorrectedContentSearch(query, sequence) {
+    if (!isCurrentContentSearch(sequence)) return;
+    contentSearchEffectiveQuery = query;
+    contentSearchOperation.query = query;
+    contentSearchBasePayload = freezeContentSearchPayload(contentSearchPayload(query));
+    contentSearchOperation.basePayload = contentSearchBasePayload;
+    contentSearchOperation.pages.clear();
+    contentSearchOperation.fingerprints.clear();
+    contentSearchOperation.expectedTotal = null;
+    await fetchContentSearchPage(0, sequence);
   }
 
   function uniqueWordPermutations(words) {
     const result = [];
     const used = new Array(words.length).fill(false);
     const current = [];
-    const seen = new Set();
     function visit() {
       if (current.length === words.length) {
-        const key = current.map((index) => words[index]).join('\u0000');
-        if (!seen.has(key)) { seen.add(key); result.push([...current]); }
+        // Repeated words can carry different alternatives/per-word options.
+        // Preserve index permutations; deduplicate their effective payload later.
+        result.push([...current]);
         return;
       }
       for (let i = 0; i < words.length; i += 1) {
@@ -1805,479 +2198,488 @@
     return payload;
   }
 
-  async function collectSearchQueryPage(payload, sequence) {
-    if (sequence !== contentSearchSequence) return [];
+  async function collectSearchQueryPage(payload, sequence, onChunk) {
+    const meta = emptyContentSearchMeta(payload);
+    if (!isCurrentContentSearch(sequence)) return { results: [], meta };
+    const operation = contentSearchOperation;
     const iterable = window.Otzaria.call('search.query', payload);
-    if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-      throw new Error('search.query stream is unavailable');
-    }
+    if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') throw new Error('search.query stream is unavailable');
     const iterator = iterable[Symbol.asyncIterator]();
+    operation.streams.add(iterator);
     activeContentIterator = iterator;
     const found = [];
+    const limit = Math.max(1, Math.min(500, Number(payload.limit) || operation.pageSize));
     let completed = false;
     try {
-      while (sequence === contentSearchSequence) {
-        const step = await iterator.next();
+      while (isCurrentContentSearch(sequence)) {
+        const step = await awaitContentSearchTask(iterator.next(), sequence);
+        if (!isCurrentContentSearch(sequence)) break;
         if (step.done) { completed = true; break; }
-        if (sequence !== contentSearchSequence) break;
         const chunk = step.value || {};
-        if (Array.isArray(chunk.results)) found.push(...chunk.results);
+        captureContentSearchChunkMeta(chunk, { target: meta });
+        const rows = Array.isArray(chunk.results) ? chunk.results : [];
+        const remaining = Math.max(0, limit - found.length);
+        const accepted = rows.length > remaining ? rows.slice(0, remaining) : rows;
+        found.push(...accepted);
+        if (rows.length > remaining) meta.truncated = true;
+        if (onChunk) onChunk({ ...chunk, results: accepted, truncated: meta.truncated });
+        // Consume the bounded current page without awaiting DOM frames. The
+        // host SDK has a finite chunk queue and does not provide backpressure.
+        if (rows.length > remaining) break;
       }
-      return sequence === contentSearchSequence ? found : [];
+      return isCurrentContentSearch(sequence) ? { results: found, meta } : { results: [], meta };
+    } catch (error) {
+      if (!isCurrentContentSearch(sequence)) return { results: [], meta };
+      throw error;
     } finally {
-      if (activeContentIterator === iterator) {
-        activeContentIterator = null;
-        if (!completed && typeof iterator.return === 'function') {
-          try { await iterator.return(); } catch {}
-        }
-      }
+      operation.streams.delete(iterator);
+      if (activeContentIterator === iterator) activeContentIterator = null;
+      if (!completed) closeContentIterator(iterator, operation);
     }
   }
 
+  function isAnyOrderUnsupported(error) {
+    const message = String(error?.message || error?.error || error || '');
+    return /(?:unknown (?:parameter|argument)|unsupported|not supported|unrecognized)[^\n]*anyOrder|anyOrder[^\n]*(?:unsupported|not supported|unknown)/i.test(message);
+  }
+
+  async function presentLocalContentResults(found, sequence, { truncated = false, notice = '' } = {}) {
+    if (!isCurrentContentSearch(sequence)) return;
+    const operation = contentSearchOperation;
+    operation.localResults = found;
+    operation.localMeta = { ...emptyContentSearchMeta(), total: found.length, truncated };
+    operation.notice = notice;
+    await fetchContentSearchPage(0, sequence);
+    if (!isCurrentContentSearch(sequence)) return;
+    contentSearchStatus.textContent = [contentSearchSummaryText() || 'לא נמצאו תוצאות.', notice].filter(Boolean).join(' · ');
+  }
+
   async function runAnyOrderContentSearch(query, sequence) {
-    // Use the same Hebrew-aware tokenizer as the per-word advanced-search editor.
     const words = splitSearchWords(query);
     if (words.length < 2) return false;
-
     const settings = readContentSettingsFromForm();
     if (settings.mode === 'advanced' && settings.wordMatchMode !== 'all') {
       contentSearchStatus.textContent = 'כדי לחפש את כל המילים בכל סדר, בחר „כל המילים” בהתאמת מילים.';
       return true;
     }
-
-    await refreshSelectedCardScopeIdentity();
-    if (sequence !== contentSearchSequence) return true;
-
     const base = contentSearchPayload(query);
-    const maxResults = Math.min(500, settings.limit);
-    const merged = new Map();
-
-    // The native advanced engine supports anyOrder directly. Prefer it when
-    // there are no custom per-pair distances to preserve. This avoids running
-    // every permutation and also removes the old four-word ceiling.
-    // When customSpacing exists, retain the permutation path: it preserves
-    // each explicitly configured adjacent-pair distance and direction.
-    const canUseNativeAnyOrder =
-      settings.mode === 'advanced' &&
-      settings.wordMatchMode === 'all' &&
+    const knownOldVersion = contentSearchHostVersion && comparePluginVersions(contentSearchHostVersion, '0.9.98.1') < 0;
+    const nativeMode = (settings.mode === 'exact' || (settings.mode === 'advanced' && settings.proximityScope === 'wordDistance')) &&
       !Object.keys(base.customSpacing || {}).length;
-
-    if (canUseNativeAnyOrder) {
-      contentSearchStatus.textContent = 'מחפש בכל סדר באמצעות מנוע החיפוש של אוצריא…';
+    if (nativeMode && !knownOldVersion && nativeAnyOrderSupported !== false) {
+      const nativePayload = freezeContentSearchPayload({ ...base, anyOrder: true });
+      contentSearchBasePayload = nativePayload;
+      contentSearchOperation.basePayload = nativePayload;
       try {
-        const nativePayload = {
-          ...cloneData(base),
-          anyOrder: true,
-          limit: maxResults,
-          offset: 0
-        };
-        const page = await collectSearchQueryPage(nativePayload, sequence);
-        if (sequence !== contentSearchSequence) return true;
-        for (const result of page) {
-          const key = contentSearchResultKey(result);
-          if (!merged.has(key)) merged.set(key, { ...result, openSearchQuery: query, openSearchPayload: cloneData(nativePayload) });
-          if (merged.size >= maxResults) break;
-        }
-      } catch (error) {
-        // Older host builds may not implement native anyOrder. The existing
-        // permutation route below remains the compatibility fallback.
-        console.debug('[home-page] Native anyOrder search unavailable; using permutation fallback', error);
-      }
-    }
-
-    if (sequence !== contentSearchSequence) return true;
-
-    // Fall back only when native anyOrder is unavailable or returns no hits.
-    // This path also handles fuzzy/exact modes and custom per-pair spacing.
-    if (!merged.size) {
-      if (words.length > 4) {
-        contentSearchStatus.textContent = canUseNativeAnyOrder
-          ? 'מנוע החיפוש לא החזיר תוצאות בחיפוש בכל סדר; שיטת הגיבוי תומכת בעד ארבע מילים.'
-          : 'חיפוש בכל סדר עם מרווחים מותאמים נתמך כרגע עד ארבע מילים.';
+        await fetchContentSearchPage(0, sequence);
+        if (!isCurrentContentSearch(sequence)) return true;
+        nativeAnyOrderSupported = true;
+        if (!contentSearchOperation.pageResults.length) contentSearchStatus.textContent = 'לא נמצאו תוצאות בכל סדרי המילים.';
+        // A valid empty result confirms capability. It never triggers permutations.
         return true;
-      }
-      const permutations = uniqueWordPermutations(words);
-      contentSearchStatus.textContent = `מחפש בכל סדרי המילים (${permutations.length} אפשרויות)…`;
-      for (const order of permutations) {
-        if (sequence !== contentSearchSequence || merged.size >= maxResults) break;
-        const payload = remapPermutationPayload(base, words, order);
-        payload.limit = maxResults;
-        payload.offset = 0;
-        const page = await collectSearchQueryPage(payload, sequence);
-        for (const result of page) {
-          const key = contentSearchResultKey(result);
-          if (!merged.has(key)) merged.set(key, { ...result, openSearchQuery: payload.query, openSearchPayload: cloneData(payload) });
-          if (merged.size >= maxResults) break;
-        }
+      } catch (error) {
+        if (!isCurrentContentSearch(sequence)) return true;
+        if (!isAnyOrderUnsupported(error)) throw error;
+        nativeAnyOrderSupported = false;
       }
     }
-
-    if (sequence !== contentSearchSequence) return true;
-    const found = [...merged.values()];
-    appendContentResults(found);
-    contentSearchMeta.total = found.length;
-    contentSearchMeta.limit = found.length;
-    contentSearchMeta.offset = 0;
-    contentSearchMeta.pageResultCount = found.length;
-    contentSearchMeta.truncated = found.length >= maxResults;
-    contentSearchLoadMore.classList.add('hidden');
-    contentSearchStatus.textContent = found.length
-      ? `נמצאו ${found.length.toLocaleString(uiLocale())} תוצאות בחיפוש בכל סדרי המילים${contentSearchMeta.truncated ? ' (הוצגה המכסה שהוגדרה)' : ''}.`
-      : 'לא נמצאו תוצאות בכל סדרי המילים.';
+    if (words.length > 4) {
+      contentSearchStatus.textContent = 'שיטת הגיבוי לחיפוש בכל סדר תומכת בעד ארבע מילים. אפשר לפתוח את החיפוש באוצריא.';
+      return true;
+    }
+    if (splitSearchWords(base.negativeQuery || '').length > 1) {
+      contentSearchStatus.textContent = 'חיפוש בכל סדר עם כמה מילים מוחרגות דורש תמיכה מקורית של אוצריא. אפשר לעדכן את אוצריא או לפתוח את החיפוש בה.';
+      return true;
+    }
+    const permutations = uniqueWordPermutations(words);
+    const triedPayloads = new Set();
+    const merged = new Map();
+    const maxResults = 500;
+    let truncated = false;
+    let tried = 0;
+    for (const order of permutations) {
+      if (!isCurrentContentSearch(sequence)) return true;
+      if (merged.size >= maxResults) { truncated = true; break; }
+      const payload = freezeContentSearchPayload({ ...remapPermutationPayload(base, words, order), limit: Math.min(200, contentSearchCapabilities.maxLimit), offset: 0 });
+      const signature = JSON.stringify(payload);
+      if (triedPayloads.has(signature)) continue;
+      triedPayloads.add(signature);
+      contentSearchStatus.textContent = `מחפש בכל סדרי המילים (${++tried}/${permutations.length})…`;
+      const page = await collectSearchQueryPage(payload, sequence);
+      if (!isCurrentContentSearch(sequence)) return true;
+      const total = page.meta.groupCount ?? page.meta.total;
+      truncated ||= page.meta.truncated || (Number.isFinite(total) ? total > page.results.length : page.results.length >= payload.limit);
+      for (const result of page.results) {
+        const key = contentSearchResultKey(result);
+        if (!merged.has(key)) merged.set(key, { ...result, openSearchQuery: payload.query, openSearchPayload: payload });
+        if (merged.size >= maxResults) { truncated = true; break; }
+      }
+    }
+    await presentLocalContentResults([...merged.values()], sequence, {
+      truncated,
+      notice: truncated ? 'שיטת הגיבוי מוגבלת ל־500 תוצאות ולדף אחד לכל סדר מילים; אפשר להמשיך בחיפוש באוצריא.' : ''
+    });
     return true;
   }
 
+  const REGEX_MAX_CHARS_PER_BOOK = 1024 * 1024;
+  const REGEX_MAX_TOTAL_CHARS = 2 * 1024 * 1024;
+  const REGEX_MAX_BOOKS = 8;
+  const REGEX_MAX_CANDIDATES = 2000;
+  const REGEX_MAX_RESULTS = 500;
+  const REGEX_TOTAL_BUDGET_MS = 20000;
+  const REGEX_WORKER_TIMEOUT_MS = 750;
+
+  function createRegexSearchWorker(query, caseSensitive, sequence) {
+    if (typeof Worker !== 'function') throw new Error('Regex Worker is unavailable in this WebView');
+    const operation = contentSearchOperation;
+    const worker = new Worker(new URL('regex-worker.js', document.baseURI));
+    let nextId = 0;
+    let pending = null;
+    let stopped = false;
+    const owner = {
+      cancel(reason = 'Regex search cancelled') {
+        if (stopped) return;
+        stopped = true;
+        worker.terminate();
+        operation.workers.delete(owner);
+        if (pending) {
+          clearTimeout(pending.timer);
+          const reject = pending.reject;
+          pending = null;
+          reject(new Error(reason));
+        }
+      },
+      call(type, values, timeout = REGEX_WORKER_TIMEOUT_MS) {
+        if (stopped || !isCurrentContentSearch(sequence)) return Promise.reject(new Error('Regex search cancelled'));
+        if (pending) return Promise.reject(new Error('Regex worker already has an active request'));
+        const id = ++nextId;
+        return new Promise((resolve, reject) => {
+          pending = { id, resolve, reject, timer: setTimeout(() => owner.cancel('Regex exceeded its execution time budget'), timeout) };
+          worker.postMessage({ id, type, ...values });
+        });
+      }
+    };
+    worker.onmessage = ({ data }) => {
+      if (!pending || data?.id !== pending.id) return;
+      const request = pending;
+      pending = null;
+      clearTimeout(request.timer);
+      if (data.error) request.reject(new Error(data.error));
+      else request.resolve(data.result);
+    };
+    worker.onerror = (event) => { event.preventDefault?.(); owner.cancel('Regex Worker could not be loaded in this WebView'); };
+    operation.workers.add(owner);
+    owner.ready = owner.call('init', { pattern: query, caseSensitive }, 3000);
+    return owner;
+  }
+
   function regexCandidateWords(pattern) {
-    // Strip escaped regex tokens and character classes before extracting
-    // literal words. At least one literal anchor is required to keep the
-    // indexed candidate search bounded and responsive.
+    // This is only a bounded candidate hint, never a proof that every Regex
+    // match contains an anchor. The UI always identifies this route as partial.
     const withoutClasses = pattern.replace(/\\.|\[[^\]]*\]/gu, ' ');
     const words = withoutClasses.match(/[א-תA-Za-z0-9]{2,}/gu) || [];
     const ignored = new Set(['bd', 'd', 's', 'w', 'p', 'k', 't', 'r', 'n', 'f', 'v', 'x', 'u']);
-    return [...new Set(words.filter((word) => !ignored.has(word.toLowerCase())))].sort((a, b) => b.length - a.length);
+    return [...new Set(words.filter((word) => !ignored.has(word.toLowerCase())))].sort((a, b) => b.length - a.length).slice(0, 30);
   }
 
-  async function runRegexFullScanInSelectedBooks(query, regex, settings, sequence) {
-    const selectedCard = settings.scope.cardId
-      ? cards.find((card) => String(card.id) === String(settings.scope.cardId))
-      : null;
+  async function runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started) {
+    const selectedCard = settings.scope.cardId ? cards.find((card) => String(card.id) === String(settings.scope.cardId)) : null;
     const selectedBooks = selectedCard ? selectedCard.books : settings.scope.books;
     if (!Array.isArray(selectedBooks) || !selectedBooks.length) return null;
-
-    const found = [];
-    const maxResults = Math.min(500, settings.limit);
-    const maxCharsPerBook = 20 * 1024 * 1024;
-    contentSearchStatus.textContent = `סורק את ${selectedBooks.length} הספרים שנבחרו לפי הביטוי הרגולרי…`;
-    for (const book of selectedBooks) {
-      if (sequence !== contentSearchSequence || found.length >= maxResults) break;
+    // Different scope types combine with AND in the host. A direct book-content
+    // read cannot verify author/category/era/base/facet/negative constraints.
+    if (settings.scope.authors?.length || settings.scope.categories?.length || settings.scope.eras?.length ||
+        settings.scope.baseBooksOnly || String(settings.facets || '').trim() ||
+        (settings.mode === 'advanced' && String(settings.negativeQuery || '').trim())) return null;
+    const found = new Map();
+    let totalChars = 0;
+    let truncated = selectedBooks.length > REGEX_MAX_BOOKS;
+    let skippedBooks = 0;
+    for (const book of selectedBooks.slice(0, REGEX_MAX_BOOKS)) {
+      if (!isCurrentContentSearch(sequence)) return null;
+      if (found.size >= REGEX_MAX_RESULTS || totalChars >= REGEX_MAX_TOTAL_CHARS || Date.now() - started >= REGEX_TOTAL_BUDGET_MS) {
+        truncated = true;
+        break;
+      }
       const identity = {
         ...(book.bookUid ? { bookUid: String(book.bookUid) } : {}),
         ...(numericBookId(book.id) !== null ? { id: numericBookId(book.id) } : {}),
         ...(book.bookId ? { bookId: String(book.bookId) } : {}),
-        ...(!book.bookId && book.title ? { title: String(book.title) } : {}),
         ...(book.type ? { type: book.type } : {}),
         ...(book.source ? { source: book.source } : {})
       };
-      if (!identity.bookUid && identity.id == null && !identity.bookId) continue;
-      let fullText = '';
-      for (let offset = 0; offset < maxCharsPerBook; offset += 5000) {
-        if (sequence !== contentSearchSequence) return found;
-        const response = await window.Otzaria.call('library.getBookContent', {
-          ...identity,
-          offset,
-          limit: 5000
-        });
+      if (!identity.bookUid && identity.id == null && !identity.bookId) { truncated = true; skippedBooks += 1; continue; }
+      const segments = [];
+      let length = 0;
+      let complete = false;
+      while (length < REGEX_MAX_CHARS_PER_BOOK && totalChars < REGEX_MAX_TOTAL_CHARS && Date.now() - started < REGEX_TOTAL_BUDGET_MS) {
+        if (!isCurrentContentSearch(sequence)) return null;
+        const limit = Math.min(5000, REGEX_MAX_CHARS_PER_BOOK - length, REGEX_MAX_TOTAL_CHARS - totalChars);
+        const response = await awaitContentSearchTask(window.Otzaria.call('library.getBookContent', { ...identity, offset: length, limit }), sequence);
+        if (!isCurrentContentSearch(sequence)) return null;
         const chunk = unwrapHostResponse(response);
         if (typeof chunk !== 'string') throw new Error('library.getBookContent did not return text');
-        fullText += chunk;
-        if (chunk.length < 5000) break;
+        if (chunk.length > limit) throw new Error('library.getBookContent exceeded the requested text budget');
+        segments.push(chunk);
+        length += chunk.length;
+        totalChars += chunk.length;
+        if (chunk.length < limit) { complete = true; break; }
       }
-      regex.lastIndex = 0;
-      let match;
-      while ((match = regex.exec(fullText)) && found.length < maxResults) {
-        const start = match.index;
-        const before = fullText.slice(0, start);
-        const lineIndex = (before.match(/\n/g) || []).length;
-        const lineStart = fullText.lastIndexOf('\n', start - 1) + 1;
-        const lineEndIndex = fullText.indexOf('\n', start);
-        const lineEnd = lineEndIndex < 0 ? fullText.length : lineEndIndex;
-        const line = fullText.slice(lineStart, lineEnd).trim();
-        const displayMatch = String(match[0] || '').slice(0, 120);
-        found.push({
-          ...identity,
-          book: String(book.title || book.bookId || 'ספר'),
-          bookId: String(book.bookId || book.title || ''),
-          reference: `שורה ${lineIndex + 1}`,
-          index: lineIndex,
-          text: line.slice(0, 700),
-          highlightQuery: displayMatch,
-          openSearchQuery: displayMatch
-        });
-        if (match[0] === '') regex.lastIndex += 1;
+      // Arbitrary Regex cannot safely treat a cut prefix as an entire book:
+      // $, lookahead and cross-boundary matches would have different semantics.
+      // Skip incomplete books instead of reporting speculative false matches.
+      if (!complete) { truncated = true; skippedBooks += 1; continue; }
+      const result = await worker.call('scan', { text: segments.join(''), limit: REGEX_MAX_RESULTS - found.size });
+      if (!isCurrentContentSearch(sequence)) return null;
+      truncated ||= result.truncated;
+      for (const match of result.matches) {
+        const row = {
+          ...identity, book: String(book.title || book.bookId || 'ספר'),
+          bookId: String(book.bookId || book.title || ''), reference: `שורה ${match.index + 1}`,
+          index: match.index, text: match.text, highlightQuery: match.match, openSearchQuery: match.match,
+          matchOffset: match.offset
+        };
+        // Keep distinct matches at different offsets on a single line while
+        // removing repeats from a repeated book identity in the selected scope.
+        found.set(`${contentSearchResultKey(row)}:${match.offset}`, row);
       }
     }
-    return found;
+    return { found: [...found.values()], truncated, skippedBooks };
   }
 
   async function runRegexContentSearch(query, sequence) {
-    let regex;
     const settings = readContentSettingsFromForm();
-    const flags = `${settings.regexCaseSensitive ? '' : 'i'}u`;
+    if (query.length > 2000) {
+      contentSearchStatus.textContent = 'ביטוי Regex ארוך מדי (עד 2,000 תווים).';
+      return true;
+    }
+    let worker;
+    const started = Date.now();
+    const operation = contentSearchOperation;
+    const deadline = setTimeout(() => {
+      if (!isCurrentContentSearch(sequence)) return;
+      void cancelActiveContentSearch();
+      contentSearchStatus.textContent = 'חיפוש Regex הופסק לאחר 20 שניות. אפשר לצמצם את ההיקף או לפתוח את החיפוש באוצריא.';
+    }, REGEX_TOTAL_BUDGET_MS);
+    operation.timers.add(deadline);
     try {
-      regex = new RegExp(query, flags);
-    } catch (error) {
-      contentSearchStatus.textContent = `ביטוי רגולרי לא תקין: ${error.message}`;
-      return true;
-    }
-    const anchors = regexCandidateWords(query);
-    if (!anchors.length) {
-      try {
-        const scanned = await runRegexFullScanInSelectedBooks(query, new RegExp(query, `${flags}g`), settings, sequence);
-        if (scanned === null) {
-          contentSearchStatus.textContent = 'לביטוי Regex שאין בו מילה מילולית, בחר ספרים או כרטיס בסינון החיפוש כדי לבצע סריקה מלאה.';
-          return true;
-        }
-        if (sequence !== contentSearchSequence) return true;
-        appendContentResults(scanned);
-        contentSearchMeta.total = scanned.length;
-        contentSearchMeta.limit = scanned.length;
-        contentSearchMeta.offset = 0;
-        contentSearchMeta.pageResultCount = scanned.length;
-        contentSearchMeta.truncated = scanned.length >= Math.min(500, settings.limit);
-        contentSearchLoadMore.classList.add('hidden');
-        contentSearchStatus.textContent = scanned.length
-          ? `נמצאו ${scanned.length.toLocaleString(uiLocale())} התאמות Regex בספרים שנבחרו.`
-          : 'לא נמצאו התאמות Regex בספרים שנבחרו.';
-      } catch (error) {
-        contentSearchStatus.textContent = 'סריקת Regex בספרים שנבחרו נכשלה.';
-        console.error('[book-home] Selected-book Regex scan failed', error);
-      }
-      return true;
-    }
-    const base = contentSearchPayload(query);
-    base.query = anchors.join(' ');
-    base.grouping = 'none';
-    base.mode = 'advanced';
-    base.wordMatchMode = 'anyWord';
-    base.distance = 0;
-    base.options = { 'חלק ממילה': true };
-    delete base.proximityScope;
-    delete base.wordMatchCount;
-    for (const key of ['options', 'wordOptions', 'alternativeWords', 'customSpacing', 'negativeQuery', 'negativeDistance', 'negativeProximityScope', 'negativeOptions', 'negativeWordOptions', 'negativeAlternativeWords', 'negativeCustomSpacing']) delete base[key];
-    const limit = Math.min(500, settings.limit);
-    base.grouping = 'none';
-    contentSearchBasePayload = cloneData(base);
-    const maxCandidates = 10000;
-    const matches = new Map();
-    let offset = 0;
-    contentSearchStatus.textContent = `מחפש מועמדים לביטוי הרגולרי לפי: ${anchors.join(' או ')}…`;
-    while (offset < maxCandidates && sequence === contentSearchSequence && matches.size < limit) {
-      const pageLimit = Math.min(500, maxCandidates - offset);
-      const page = await collectSearchQueryPage({ ...base, limit: pageLimit, offset }, sequence);
-      for (const result of page) {
-        const sourceText = stripSearchDisplayMarkup(result.text || '');
-        regex.lastIndex = 0;
-        if (!regex.test(sourceText)) continue;
-        const globalRegex = new RegExp(query, `${flags}g`);
-        const match = globalRegex.exec(sourceText);
-        const key = contentSearchResultKey(result);
-        if (!matches.has(key)) matches.set(key, {
-          ...result,
-          highlightQuery: match?.[0] || anchors[0],
-          openSearchQuery: match?.[0] || anchors[0]
+      worker = createRegexSearchWorker(query, settings.regexCaseSensitive, sequence);
+      await worker.ready;
+      if (!isCurrentContentSearch(sequence)) return true;
+      const scanned = await runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started);
+      if (!isCurrentContentSearch(sequence)) return true;
+      if (scanned !== null) {
+        await presentLocalContentResults(scanned.found, sequence, {
+          truncated: scanned.truncated,
+          notice: scanned.truncated
+            ? `הסריקה הוגבלה ל־8 ספרים, 1 Mi תווים לספר, 2 Mi בסך הכול ו־20 שניות. ספרים שלא הושלמו לא נסרקו (${scanned.skippedBooks}); אפשר לפתוח את החיפוש באוצריא.`
+            : 'הספרים שנבחרו נסרקו במלואם לפי ביטוי Regex.'
         });
-        if (matches.size >= limit) break;
+        return true;
       }
-      if (page.length < pageLimit) break;
-      offset += pageLimit;
+      const anchors = regexCandidateWords(query);
+      if (!anchors.length) {
+        contentSearchStatus.textContent = 'לסריקת Regex ללא מילה מילולית, בחר ספרים בלי מסננים נוספים, או פתח את החיפוש באוצריא.';
+        return true;
+      }
+      const base = contentSearchPayload(query);
+      base.query = anchors.join(' ');
+      base.grouping = 'none';
+      base.mode = 'advanced';
+      base.wordMatchMode = 'anyWord';
+      for (const key of ['proximityScope', 'wordMatchCount', 'wordOptions', 'alternativeWords', 'customSpacing']) delete base[key];
+      base.options = { 'חלק ממילה': true };
+      const matches = new Map();
+      const maxCandidates = Math.min(REGEX_MAX_CANDIDATES, contentSearchCapabilities.maxResultWindow);
+      for (let offset = 0; offset < maxCandidates && matches.size < REGEX_MAX_RESULTS; ) {
+        if (!isCurrentContentSearch(sequence)) return true;
+        if (Date.now() - started >= REGEX_TOTAL_BUDGET_MS) break;
+        const limit = Math.min(200, contentSearchCapabilities.maxLimit, maxCandidates - offset);
+        const payload = freezeContentSearchPayload({ ...base, limit, offset });
+        const page = await collectSearchQueryPage(payload, sequence);
+        if (!isCurrentContentSearch(sequence)) return true;
+        const texts = page.results.map((result) => stripSearchDisplayMarkup(result.text || ''));
+        if (texts.reduce((size, text) => size + text.length, 0) > REGEX_MAX_TOTAL_CHARS) throw new Error('Regex candidate text exceeded its budget');
+        const filtered = await worker.call('filter', { texts });
+        if (!isCurrentContentSearch(sequence)) return true;
+        for (const match of filtered) {
+          const result = page.results[match.index];
+          const key = contentSearchResultKey(result);
+          if (!matches.has(key)) matches.set(key, { ...result, highlightQuery: match.match, openSearchQuery: match.match, openSearchPayload: payload });
+          if (matches.size >= REGEX_MAX_RESULTS) break;
+        }
+        if (page.results.length < limit || (page.meta.total !== null && offset + limit >= page.meta.total)) break;
+        offset += limit;
+      }
+      await presentLocalContentResults([...matches.values()], sequence, {
+        truncated: true,
+        notice: 'בדיקת Regex חלקית בקטעי תוצאות מאונדקסים (עד 2,000 מועמדים). לסריקת ספר שלם בחר ספרים; לחיפוש בספרייה פתח את החיפוש באוצריא.'
+      });
+    } catch (error) {
+      if (!isCurrentContentSearch(sequence)) return true;
+      const details = String(error?.message || error);
+      const message = /time budget/.test(details) ? 'הביטוי חרג ממגבלת זמן החישוב'
+        : /Worker.*(?:unavailable|could not)/.test(details) ? 'חיפוש Regex אינו זמין בתצוגה זו'
+        : details;
+      contentSearchStatus.textContent = `${t('חיפוש Regex הופסק:')} ${t(message)}. ${t('אפשר לפתוח את החיפוש באוצריא.')}`;
+    } finally {
+      clearTimeout(deadline);
+      operation.timers.delete(deadline);
+      worker?.cancel();
     }
-    if (sequence !== contentSearchSequence) return true;
-    const found = [...matches.values()];
-    appendContentResults(found);
-    contentSearchMeta.total = found.length;
-    contentSearchMeta.limit = found.length;
-    contentSearchMeta.offset = 0;
-    contentSearchMeta.pageResultCount = found.length;
-    contentSearchMeta.truncated = offset >= maxCandidates || found.length >= limit;
-    contentSearchLoadMore.classList.add('hidden');
-    contentSearchStatus.textContent = found.length
-      ? `נמצאו ${found.length.toLocaleString(uiLocale())} התאמות Regex${contentSearchMeta.truncated ? ' (ייתכן שיש התאמות נוספות)' : ''}.`
-      : 'לא נמצאו התאמות Regex במועמדים שאותרו.';
     return true;
   }
 
   async function runContentSearch() {
     const query = contentSearchInput.value.trim();
-    const sequence = ++contentSearchSequence;
+    const operation = newContentSearchOperation(query);
+    const sequence = operation.sequence;
     contentSearchEffectiveQuery = query;
     contentSearchBasePayload = null;
-    if (activeContentIterator?.return) {
-      try { await activeContentIterator.return(); } catch {}
-    }
-    activeContentIterator = null;
-    resetContentSearchRenderQueue();
-    contentSearchResults.replaceChildren();
-    contentSearchResultKeys.clear();
     resetContentSearchMeta();
-    activeContentResultIndex = -1;
-    contentSearchResults.classList.add('hidden');
-    contentSearchInput.setAttribute('aria-expanded', 'false');
-    contentSearchInput.removeAttribute('aria-activedescendant');
-    contentSearchResults.setAttribute('aria-busy', 'true');
-    if (!query) {
-      contentSearchResults.setAttribute('aria-busy', 'false');
-      contentSearchStatus.textContent = '';
-      return;
-    }
-    rememberContentSearch(query);
+    prepareContentSearchPage(0, contentSearchMeta);
+    contentSearchResults.setAttribute('aria-busy', String(Boolean(query)));
+    if (!query) { contentSearchStatus.textContent = ''; return; }
     contentSearchStatus.textContent = 'מחפש בתוכן הספרים…';
-    void saveContentSearchSettings();
     try {
-      if (contentRegexEnabled.checked) {
-        await runRegexContentSearch(query, sequence);
-        return;
-      }
-      if (contentAnyOrder.checked) {
-        const handled = await runAnyOrderContentSearch(query, sequence);
-        if (handled) return;
-      }
-      await refreshSelectedCardScopeIdentity();
-      if (sequence !== contentSearchSequence) return;
-      contentSearchBasePayload = contentSearchPayload(query);
-      const iterable = window.Otzaria.call('search.query', contentSearchBasePayload);
-      if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-        throw new Error('search.query stream is unavailable');
-      }
-      const iterator = iterable[Symbol.asyncIterator]();
-      activeContentIterator = iterator;
-      while (true) {
-        const step = await iterator.next();
-        if (step.done || sequence !== contentSearchSequence) break;
-        const chunk = step.value || {};
-        captureContentSearchChunkMeta(chunk);
-        queueContentSearchResults(chunk.results, sequence, contentSearchBasePayload);
-      }
-      await waitForContentSearchRender(sequence);
-      if (sequence !== contentSearchSequence) return;
-      renderContentSearchMeta();
-      await autoLoadRemainingContentSearchResults(sequence);
-      if (sequence !== contentSearchSequence) return;
-      // Keyboard-layout correction is intentionally a fallback: never replace a real English search.
-      if (!contentSearchResults.children.length) {
+      await ensureContentSearchReady();
+      if (!isCurrentContentSearch(sequence)) return;
+      operation.pageSize = Math.min(CONTENT_PAGE_MAX_ROWS, contentSearchCapabilities.maxLimit, readContentSettingsFromForm().limit);
+      // Loading optional history does not delay the first search result.
+      void ensureContentSearchHistoryReady().then(() => {
+        if (isCurrentContentSearch(sequence)) rememberContentSearch(query);
+      });
+      void saveContentSearchSettings();
+      await refreshSelectedCardScopeIdentity(sequence);
+      if (!isCurrentContentSearch(sequence)) return;
+      if (contentRegexEnabled.checked) { await runRegexContentSearch(query, sequence); return; }
+      if (contentAnyOrder.checked && await runAnyOrderContentSearch(query, sequence)) return;
+      if (!isCurrentContentSearch(sequence)) return;
+      contentSearchBasePayload = freezeContentSearchPayload(contentSearchPayload(query));
+      operation.basePayload = contentSearchBasePayload;
+      await fetchContentSearchPage(0, sequence);
+      if (!isCurrentContentSearch(sequence)) return;
+      // Only correct a genuinely empty, complete result model.
+      if (!operation.pageResults.length && !contentSearchMeta.truncated) {
         const correctedQuery = englishKeyboardToHebrew(query);
         if (correctedQuery && correctedQuery !== query) {
-          try {
-            contentSearchEffectiveQuery = correctedQuery;
-            resetContentSearchMeta();
-            await runCorrectedContentSearch(correctedQuery, sequence);
-            if (sequence !== contentSearchSequence) return;
-            if (contentSearchResults.children.length) {
-              const correctedSummary = contentSearchSummaryText();
-              contentSearchStatus.textContent = correctedSummary
-                ? `לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו לפי „${correctedQuery}”. · ${correctedSummary}`
-                : `לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו תוצאות לפי „${correctedQuery}”.`;
-              return;
-            }
-          } catch (correctedError) {
-            console.warn('[home-page] Keyboard-layout correction content search failed', correctedError);
+          await runCorrectedContentSearch(correctedQuery, sequence);
+          if (!isCurrentContentSearch(sequence)) return;
+          if (operation.pageResults.length) {
+            contentSearchStatus.textContent = `נמצאו תוצאות לפי „${correctedQuery}”. · ${contentSearchSummaryText()}`;
+            return;
           }
         }
       }
-      if (!contentSearchResults.children.length) {
-        contentSearchStatus.textContent = 'לא נמצאו תוצאות בתוכן הספרים.';
-      } else {
-        renderContentSearchMeta();
-      }
+      if (!operation.pageResults.length) contentSearchStatus.textContent = contentSearchMeta.truncated
+        ? 'לא אותרו תוצאות בחלק שנסרק; החיפוש חלקי.' : 'לא נמצאו תוצאות בתוכן הספרים.';
     } catch (error) {
-      if (sequence !== contentSearchSequence) return;
-      const partialCount = contentSearchResults.children.length;
-      if (partialCount) {
-        contentSearchStatus.textContent =
-          `הוצגו ${partialCount} תוצאות חלקיות; החיפוש הופסק לפני השלמתו.`;
-        console.warn('[home-page] Advanced content search stopped after partial results', error);
-        return;
-      }
-      contentSearchStatus.textContent =
-        'החיפוש נכשל. התוסף דורש את מנוע החיפוש העדכני של אוצריא.';
-      console.error('[home-page] search.query failed', error);
-      return;
+      if (!isCurrentContentSearch(sequence)) return;
+      const partialCount = operation.pageResults.length;
+      contentSearchMeta.truncated = partialCount > 0;
+      contentSearchStatus.textContent = partialCount
+        ? `התקבלו ${partialCount} תוצאות חלקיות; החיפוש הופסק לפני השלמתו.`
+        : 'החיפוש נכשל. אפשר לנסות שוב או לפתוח את החיפוש באוצריא.';
+      console.warn('[home-page] Content search failed', error);
     } finally {
       if (sequence === contentSearchSequence) {
-        activeContentIterator = null;
         contentSearchResults.setAttribute('aria-busy', 'false');
-      }
-    }
-  }
-
-  async function autoLoadRemainingContentSearchResults(sequence) {
-    // search.query is windowed by the host. Continue requesting pages until every
-    // available result in maxResultWindow has been consumed. Rendering remains
-    // requestAnimationFrame-based so stream consumption stays fast.
-    let safetyPages = 0;
-    while (sequence === contentSearchSequence && !contentSearchMeta.truncated) {
-      const limit = contentSearchMeta.limit ||
-        Math.min(contentSearchCapabilities.maxLimit, readContentSettingsFromForm().limit);
-      const offset = contentSearchMeta.offset || 0;
-      const effectiveTotal = Number.isFinite(contentSearchMeta.groupCount)
-        ? contentSearchMeta.groupCount : contentSearchMeta.total;
-      const nextOffset = offset + limit;
-      if (nextOffset >= contentSearchCapabilities.maxResultWindow) break;
-      if (Number.isFinite(effectiveTotal) && nextOffset >= effectiveTotal) break;
-      if (!Number.isFinite(effectiveTotal) && contentSearchMeta.pageResultCount < limit) break;
-      if (!contentSearchBasePayload || safetyPages >= contentSearchCapabilities.maxResultWindow) break;
-
-      contentSearchMeta.pageResultCount = 0;
-      const pagePayload = {
-        ...cloneData(contentSearchBasePayload),
-        query: String(contentSearchEffectiveQuery || contentSearchInput.value || '').trim(),
-        offset: nextOffset
-      };
-      const iterable = window.Otzaria.call('search.query', pagePayload);
-      if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-        throw new Error('search.query stream is unavailable');
-      }
-      const iterator = iterable[Symbol.asyncIterator]();
-      activeContentIterator = iterator;
-      while (true) {
-        const step = await iterator.next();
-        if (step.done || sequence !== contentSearchSequence) break;
-        const chunk = step.value || {};
-        captureContentSearchChunkMeta(chunk, { appendPage: true });
-        queueContentSearchResults(chunk.results, sequence, pagePayload);
-      }
-      await waitForContentSearchRender(sequence);
-      safetyPages += 1;
-      if (contentSearchMeta.pageResultCount === 0) break;
-    }
-    if (sequence === contentSearchSequence) renderContentSearchMeta();
-  }
-
-  async function loadMoreContentSearchResults() {
-    if (contentSearchLoadingMore || contentSearchMeta.truncated) return;
-    const query = String(contentSearchEffectiveQuery || contentSearchInput.value || '').trim();
-    if (!query) return;
-    const sequence = contentSearchSequence;
-    const limit = contentSearchMeta.limit ||
-      Math.min(contentSearchCapabilities.maxLimit, readContentSettingsFromForm().limit);
-    const nextOffset = (contentSearchMeta.offset || 0) + limit;
-    if (nextOffset + limit > contentSearchCapabilities.maxResultWindow) return;
-
-    contentSearchLoadingMore = true;
-    contentSearchLoadMore.disabled = true;
-    contentSearchMeta.pageResultCount = 0;
-    try {
-      if (!contentSearchBasePayload) return;
-      const pagePayload = { ...cloneData(contentSearchBasePayload), query, offset: nextOffset };
-      const iterable = window.Otzaria.call('search.query', pagePayload);
-      if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
-        throw new Error('search.query stream is unavailable');
-      }
-      const iterator = iterable[Symbol.asyncIterator]();
-      activeContentIterator = iterator;
-      while (true) {
-        const step = await iterator.next();
-        if (step.done || sequence !== contentSearchSequence) break;
-        const chunk = step.value || {};
-        captureContentSearchChunkMeta(chunk, { appendPage: true });
-        queueContentSearchResults(chunk.results, sequence, contentSearchBasePayload);
-      }
-      await waitForContentSearchRender(sequence);
-      if (sequence !== contentSearchSequence) return;
-      renderContentSearchMeta();
-    } catch (error) {
-      const summary = contentSearchSummaryText();
-      contentSearchStatus.textContent = summary
-        ? `${summary} · טעינת תוצאות נוספות נכשלה.`
-        : 'טעינת תוצאות נוספות נכשלה.';
-      console.warn('[home-page] Loading additional content-search results failed', error);
-    } finally {
-      if (sequence === contentSearchSequence) {
-        activeContentIterator = null;
-        contentSearchLoadingMore = false;
         updateContentSearchPagination();
       }
     }
   }
+
+  async function resumeContentSearchPresentation() {
+    const operation = contentSearchOperation;
+    if (!operation?.cancelled || pluginSuspended || document.visibilityState === 'hidden' ||
+        contentSearchInput.value.trim() !== operation.inputQuery) return;
+    const rows = operation.pageResults;
+    const complete = operation.pageComplete;
+    const scrollTop = contentSearchResults.scrollTop;
+    const activeIndex = activeContentResultIndex;
+    operation.sequence = contentSearchSequence;
+    operation.cancelled = false;
+    const sequence = operation.sequence;
+    prepareContentSearchPage(operation.pageOffset, contentSearchMeta);
+    queueContentSearchResults(rows, sequence, null);
+    operation.pageComplete = complete;
+    await waitForContentSearchRender(sequence);
+    if (!isCurrentContentSearch(sequence)) return;
+    activeContentResultIndex = syncComboboxActiveOption(contentSearchInput, contentSearchResults, activeIndex, 'content-result-option');
+    contentSearchResults.scrollTop = scrollTop;
+    if (complete) renderContentSearchMeta();
+    else if (rows.length) contentSearchStatus.textContent = 'החיפוש הושהה והתוצאות חלקיות. הקש Enter לחיפוש מחדש.';
+    updateContentSearchPagination();
+  }
+
+  async function navigateContentSearchPage(direction) {
+    const operation = contentSearchOperation;
+    if (!operation || contentSearchLoadingMore || pluginSuspended || document.visibilityState === 'hidden' ||
+        contentSearchInput.value.trim() !== operation.inputQuery) return;
+    if (direction > 0 && !contentSearchCanLoadNext()) return;
+    const offset = Math.max(0, operation.pageOffset + direction * operation.pageSize);
+    if (offset === operation.pageOffset) return;
+    // Returning from the reader keeps results/scroll position. A deliberate
+    // new page request may resume this immutable search after suspension.
+    if (operation.cancelled) {
+      operation.sequence = contentSearchSequence;
+      operation.cancelled = false;
+    }
+    const sequence = operation.sequence;
+    const previous = {
+      offset: operation.pageOffset, rows: operation.pageResults, meta: contentSearchMeta,
+      complete: operation.pageComplete, scrollTop: contentSearchResults.scrollTop, activeIndex: activeContentResultIndex
+    };
+    const restorePreviousPage = async () => {
+      if (!isCurrentContentSearch(sequence)) return;
+      prepareContentSearchPage(previous.offset, previous.meta);
+      queueContentSearchResults(previous.rows, sequence, null);
+      operation.pageComplete = previous.complete;
+      await waitForContentSearchRender(sequence);
+      if (!isCurrentContentSearch(sequence)) return;
+      activeContentResultIndex = syncComboboxActiveOption(contentSearchInput, contentSearchResults, previous.activeIndex, 'content-result-option');
+      contentSearchResults.scrollTop = previous.scrollTop;
+    };
+    contentSearchLoadingMore = true;
+    contentSearchResults.setAttribute('aria-busy', 'true');
+    updateContentSearchPagination();
+    try {
+      await fetchContentSearchPage(offset, sequence);
+      if (isCurrentContentSearch(sequence) && operation.notice) {
+        contentSearchStatus.textContent = `${contentSearchSummaryText()} · ${operation.notice}`;
+      }
+    } catch (error) {
+      if (!isCurrentContentSearch(sequence)) return;
+      if (error?.code === 'search_index_changed') {
+        operation.pages.clear(); operation.fingerprints.clear();
+        operation.expectedTotal = null; operation.expectedIndexVersion = null;
+        try {
+          await fetchContentSearchPage(0, sequence);
+          if (isCurrentContentSearch(sequence)) contentSearchStatus.textContent = `הספרייה השתנתה; התוצאות רועננו מהעמוד הראשון. · ${contentSearchSummaryText()}`;
+        } catch (restartError) {
+          await restorePreviousPage();
+          if (!isCurrentContentSearch(sequence)) return;
+          operation.pageComplete = false;
+          contentSearchStatus.textContent = 'הספרייה השתנתה והרענון נכשל. התוצאות המוצגות ישנות; הקש Enter לחיפוש מחדש.';
+          console.warn('[home-page] Search index restart failed', restartError);
+        }
+      } else {
+        await restorePreviousPage();
+        if (!isCurrentContentSearch(sequence)) return;
+        contentSearchStatus.textContent = 'טעינת העמוד נכשלה. אפשר לנסות שוב.';
+        console.warn('[home-page] Content page failed', error);
+      }
+    } finally {
+      if (sequence === contentSearchSequence) {
+        contentSearchLoadingMore = false;
+        contentSearchResults.setAttribute('aria-busy', 'false');
+        updateContentSearchPagination();
+      }
+    }
+  }
+
+  function loadMoreContentSearchResults() { return navigateContentSearchPage(1); }
 
   function makeCardId() {
     return `card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -2304,9 +2706,10 @@
 
   const HOST_RETRY_DELAYS_MS = Object.freeze([80, 220, 500]);
 
-  async function callHostWithRetry(method, params = {}, { retries = 2 } = {}) {
+  async function callHostWithRetry(method, params = {}, { retries = 2, isCurrent = () => true } = {}) {
     let lastError = null;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (!isCurrent()) throw editorCancelledError();
       try {
         return unwrapHostResponse(await window.Otzaria.call(method, params));
       } catch (error) {
@@ -2315,7 +2718,7 @@
         const retryable = details.retryable ||
           details.code === 'error.rate_limited' ||
           details.code === 'error.timeout';
-        if (!retryable || attempt >= retries) throw error;
+        if (!retryable || attempt >= retries || !isCurrent()) throw error;
         await new Promise((resolve) =>
           setTimeout(resolve, HOST_RETRY_DELAYS_MS[Math.min(attempt, HOST_RETRY_DELAYS_MS.length - 1)]));
       }
@@ -2391,7 +2794,7 @@
     return normalized || book;
   }
 
-  async function resolveCardBooksCanonical(books) {
+  async function resolveCardBooksCanonical(books, { isCurrent = () => true } = {}) {
     const input = Array.isArray(books) ? books : [];
     const resolved = [...input];
     const confirmed = new Array(input.length).fill(false);
@@ -2399,11 +2802,13 @@
       .filter((item) => item.identity);
 
     for (let start = 0; start < resolvable.length; start += CARD_RESOLVE_BATCH_SIZE) {
+      if (!isCurrent()) return resolved;
       const chunk = resolvable.slice(start, start + CARD_RESOLVE_BATCH_SIZE);
       try {
         const response = await window.Otzaria.call('library.resolveBooks', {
           items: chunk.map((item) => item.identity)
         });
+        if (!isCurrent()) return resolved;
         const data = unwrapHostResponse(response);
         if (!Array.isArray(data)) continue;
         data.forEach((canonical, offset) => {
@@ -2421,12 +2826,14 @@
     // fall back by title for identities that resolveBooks could not confirm,
     // and only when the title match is exact and unique.
     for (let index = 0; index < resolved.length; index += 1) {
+      if (!isCurrent()) return resolved;
       if (confirmed[index]) continue;
       const book = resolved[index];
       const title = String(book?.title || book?.bookId || '').trim();
       if (!title) continue;
       try {
         const response = await window.Otzaria.call('library.findBooks', { query: title, limit: 10 });
+        if (!isCurrent()) return resolved;
         const matches = normalizeBooks(unwrapHostResponse(response)).filter((candidate) => {
           const candidateTitle = String(candidate?.title || '').trim();
           const candidateBookId = String(candidate?.bookId || '').trim();
@@ -2560,7 +2967,8 @@
     const card = sanitizeCard({ ...value, books: sanitizedBooks });
     return {
       card,
-      invalidBooks: rawBooks.length - sanitizedBooks.length,
+      invalidBooks: rawBooks.length - sanitizedBooks.length + rawBooks.reduce((sum, book) =>
+        sum + Math.max(0, (book?.positions?.length || 0) - CARD_MAX_POSITIONS_PER_BOOK), 0),
       truncatedBooks: Array.isArray(value.books) ? Math.max(0, value.books.length - CARD_MAX_BOOKS) : 0
     };
   }
@@ -2693,9 +3101,29 @@
     if (cardsFutureStorageBlocked) {
       return Promise.reject(new Error('Card storage write blocked: newer schema detected'));
     }
-    const snapshot = cloneData(cards);
-    cardsSaveChain = cardsSaveChain.catch(() => {}).then(async () => {
-      const envelope = makeCardsStorageEnvelope(snapshot);
+    // Capture now, never after waiting for an earlier SDK acknowledgement.
+    // Identical requests share a receipt. A third distinct explicit save is
+    // rejected instead of discarding a state somebody is waiting to persist.
+    const serialized = JSON.stringify(cards);
+    if (pendingCardsSave?.serialized === serialized) return pendingCardsSave.promise;
+    if (!pendingCardsSave && activeCardsSave?.serialized === serialized) return activeCardsSave.promise;
+    if (pendingCardsSave) {
+      const error = new Error('שמירה קודמת עדיין מתבצעת. יש להמתין ולנסות שוב.');
+      error.code = 'CARD_SAVE_BUSY';
+      error.rollbackAllowed = true;
+      return Promise.reject(error);
+    }
+    const entry = { serialized, revision: ++cardsSaveRevision };
+    entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
+    if (activeCardsSave) pendingCardsSave = entry;
+    else void writeCardsSnapshot(entry);
+    return entry.promise;
+  }
+
+  async function writeCardsSnapshot(entry) {
+    activeCardsSave = entry;
+    try {
+      const envelope = makeCardsStorageEnvelope(JSON.parse(entry.serialized));
       let localError = null;
       let sdkError = null;
 
@@ -2720,9 +3148,18 @@
       if (sdkError && localError) {
         throw new Error('Card save failed in both primary and local storage');
       }
-      return { sdkSaved: !sdkError, localSaved: !localError };
-    });
-    return cardsSaveChain;
+      entry.resolve({ sdkSaved: !sdkError, localSaved: !localError, revision: entry.revision });
+    } catch (error) {
+      // A failed older write must not roll back newer edits held by the next
+      // snapshot. Callers retain their draft and can explicitly retry.
+      error.rollbackAllowed = entry.revision === cardsSaveRevision;
+      entry.reject(error);
+    } finally {
+      activeCardsSave = null;
+      const next = pendingCardsSave;
+      pendingCardsSave = null;
+      if (next) void writeCardsSnapshot(next);
+    }
   }
 
   function cardNameWords(name) {
@@ -2918,7 +3355,9 @@
         false
       );
     } catch (error) {
-      for (const { index, card } of changed) cards[index] = card;
+      if (error?.rollbackAllowed !== false) {
+        for (const { index, card } of changed) cards[index] = card;
+      }
       renderCards();
       renderContentScope();
       renderHiddenCardsDialogOptions();
@@ -2960,7 +3399,7 @@
       await saveCards();
       setCardStatus(`הכרטיס „${previous.name}” הוסתר מדף הבית וזמין בחיפוש.`, false);
     } catch (error) {
-      cards[index] = previous;
+      if (error?.rollbackAllowed !== false) cards[index] = previous;
       renderCards();
       renderContentScope();
       setCardStatus('הסתרת הכרטיס נכשלה.', true);
@@ -3079,21 +3518,53 @@
   }
 
   function addBooksToEditor(books) {
+    try { appendEditorBooksWithinLimits(books); }
+    catch (error) { setCardStatus(error.message, true); return false; }
+    renderEditorBooks();
+    return true;
+  }
+
+  function editorDataWithinLimits(books, rules = []) {
+    if (!Array.isArray(books) || books.length > CARD_MAX_BOOKS ||
+        books.some((book) => Array.isArray(book?.positions) && book.positions.length > CARD_MAX_POSITIONS_PER_BOOK) ||
+        (Array.isArray(rules) && rules.length > 100)) {
+      setCardStatus(`כרטיס יכול להכיל עד ${CARD_MAX_BOOKS} ספרים, ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר ו־100 קבוצות פתיחה. הנתונים לא נחתכו.`, true);
+      return false;
+    }
+    return true;
+  }
+
+  function appendEditorBooksWithinLimits(books) {
+    // Plan the entire addition first so a failed links/import operation keeps
+    // both the current card and the input intact for a correction and retry.
+    const planned = editingCardBooks.map((book) => ({ book, positions: [...book.positions], fresh: false }));
+    let added = 0;
     for (const raw of books) {
+      if (Array.isArray(raw?.positions) && raw.positions.length > CARD_MAX_POSITIONS_PER_BOOK) {
+        throw new Error(`אפשר להוסיף עד ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר.`);
+      }
       const book = sanitizeCardBook(raw);
       if (!book) continue;
-      const existing = editingCardBooks.find((item) => sameCardBook(item, book));
+      const existing = planned.find((item) => sameCardBook(item.book, book));
       if (!existing) {
-        editingCardBooks.push(book);
+        if (planned.length >= CARD_MAX_BOOKS) throw new Error(`אפשר להוסיף עד ${CARD_MAX_BOOKS} ספרים לכרטיס.`);
+        planned.push({ book, positions: book.positions, fresh: true });
+        added += book.positions.length;
         continue;
       }
       for (const position of book.positions) {
         if (!existing.positions.some((item) => item.index === position.index)) {
-          existing.positions.push({ index: position.index });
+          if (existing.positions.length >= CARD_MAX_POSITIONS_PER_BOOK) throw new Error(`אפשר להוסיף עד ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר.`);
+          existing.positions.push({ ...position });
+          added += 1;
         }
       }
     }
-    renderEditorBooks();
+    for (const item of planned) {
+      item.book.positions = item.positions;
+      if (item.fresh) editingCardBooks.push(item.book);
+    }
+    return added;
   }
 
   function positionUnit(type) {
@@ -3105,7 +3576,27 @@
 
   const CARD_EDITOR_DRAFTS_KEY = 'home_page_card_editor_drafts_v1';
   const CARD_EDITOR_DRAFT_LIMIT = 20;
+  const CARD_EDITOR_DRAFT_MAX_BYTES = 2 * 1024 * 1024;
+  const CARD_EDITOR_RECOVERY_DELAY_MS = 250;
+  const CARD_EDITOR_RECOVERY_MAX_WAIT_MS = 1000;
+  const EDITOR_TOC_CACHE_LIMIT = 40;
+  const EDITOR_TOC_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+  const EDITOR_TOC_CACHE_TTL_MS = 5 * 60 * 1000;
+  const EDITOR_TOC_MAX_CONCURRENT = 2;
+  const EDITOR_TOC_MAX_QUEUED = 16;
   const editorTocCache = new Map();
+  const editorTocInFlight = new Map();
+  const editorTocQueue = [];
+  let editorTocCacheBytes = 0;
+  let editorTocActive = 0;
+  let editorBackgroundGeneration = 0;
+  let cardRecoveryTimer = null;
+  let cardRecoveryMaxTimer = null;
+  let cardRecoveryPending = false;
+  let lastCardRecoverySerialized = null;
+  const editorBookRows = new Map();
+  const editorLayoutRows = new Map();
+  let expandedEditorLayoutRule = null;
   let editorOpenBooks = [];
   let cardSuggestionMatches = [];
   let cardSuggestionTimer = null;
@@ -3154,11 +3645,13 @@
     };
   }
 
-  async function editorLibraryCall(method, book, extra = {}) {
+  async function editorLibraryCall(method, book, extra = {}, isCurrent = () => true) {
+    if (!isCurrent()) throw editorCancelledError();
     const rich = { ...editorBookIdentity(book), ...extra };
     try {
       return unwrapHostResponse(await window.Otzaria.call(method, rich));
     } catch (richError) {
+      if (!isCurrent()) throw editorCancelledError();
       const bookId = String(book?.bookId || book?.title || '').trim();
       if (!bookId) throw richError;
       try {
@@ -3201,12 +3694,12 @@
       .trim();
   }
 
-  async function loadEditorPreview(book) {
+  async function loadEditorPreview(book, isCurrent = () => true) {
     try {
       const content = await editorLibraryCall('library.getBookContent', book, {
         offset: 0,
         limit: 1800
-      });
+      }, isCurrent);
       const text = cleanEditorPreview(content);
       if (text) return text;
       return book.type === 'pdf'
@@ -3220,91 +3713,181 @@
     }
   }
 
-  async function loadEditorToc(book) {
-    const key = JSON.stringify(editorBookIdentity(book));
-    if (editorTocCache.has(key)) return editorTocCache.get(key);
+  function editorCancelledError() {
+    const error = new Error('Editor operation cancelled');
+    error.name = 'AbortError';
+    return error;
+  }
 
-    const normalizeEntries = (value) => Array.isArray(value)
-      ? value.filter((item) => Number.isInteger(Number(item?.index)))
-      : [];
+  function editorWorkIsCurrent(generation) {
+    return generation === editorBackgroundGeneration && !pluginSuspended && document.visibilityState !== 'hidden';
+  }
 
-    const regularPromise = editorLibraryCall('library.getBookToc', book)
-      .then(normalizeEntries)
-      .catch(() => []);
+  function cancelEditorBackgroundWork() {
+    editorBackgroundGeneration += 1;
+    cardPreviewRequestId += 1;
+    cardSearchSequence += 1;
+    clearTimeout(cardSuggestionTimer);
+    clearTimeout(unsavedChangesRetryTimer);
+    unsavedChangesRetryTimer = null;
+    while (editorTocQueue.length) editorTocQueue.shift().reject(editorCancelledError());
+    // In-flight host RPCs cannot be cancelled by this SDK. Their continuations
+    // check the generation before another RPC, a cache write, or UI update.
+    editorTocInFlight.clear();
+  }
 
-    const alternativePromise = (async () => {
-      try {
-        const bookId = String(book?.bookId || book?.title || '').trim();
-        if (!bookId) return [];
-        const structures = unwrapHostResponse(
-          await window.Otzaria.call('library.listBookAltStructures', { bookId })
-        );
-        if (!Array.isArray(structures)) return [];
+  function invalidateEditorTocCache() {
+    cancelEditorBackgroundWork();
+    editorTocCache.clear();
+    editorTocCacheBytes = 0;
+  }
 
-        const result = [];
-        for (const structure of structures) {
-          if (!structure?.key) continue;
-          try {
-            const data = unwrapHostResponse(
-              await window.Otzaria.call('library.getBookAltToc', {
-                bookId,
-                structureKey: String(structure.key)
-              })
-            );
-            const entries = normalizeEntries(data);
-            if (!entries.length) continue;
-            const rawTitle = String(structure.heTitle || structure.title || 'חלוקה נוספת');
-            result.push({
-              title: rawTitle === 'פרשה' ? 'פרשות' : rawTitle,
-              entries
-            });
-          } catch {}
-        }
-        return result;
-      } catch {
-        return [];
-      }
-    })();
+  function normalizeEditorTocEntries(value) {
+    return Array.isArray(value) ? value.filter((item) => Number.isInteger(Number(item?.index))) : [];
+  }
 
-    const [regular, alternatives] = await Promise.all([
-      regularPromise,
-      alternativePromise
-    ]);
+  function editorTocCacheKey(book, structureKey = '') {
+    return JSON.stringify([book?.bookUid || '', editorBookIdentity(book), structureKey]);
+  }
 
-    const toc = [];
-    const hasSeveral = regular.length > 0 && alternatives.length > 0;
-    if (regular.length) {
-      if (hasSeveral) {
-        toc.push({
-          text: 'פרקים',
-          index: regular[0].index,
-          level: 1,
-          isSection: true
-        });
-        toc.push(...regular.map((item) => ({
-          ...item,
-          level: Number(item.level || 1) + 1
-        })));
-      } else {
-        toc.push(...regular);
-      }
+  function readEditorTocCache(key) {
+    const entry = editorTocCache.get(key);
+    if (!entry) return null;
+    editorTocCache.delete(key);
+    if (Date.now() - entry.createdAt > EDITOR_TOC_CACHE_TTL_MS) {
+      editorTocCacheBytes -= entry.bytes;
+      return null;
     }
+    editorTocCache.set(key, entry);
+    return entry.value;
+  }
 
-    for (const section of alternatives) {
-      toc.push({
-        text: section.title,
-        index: section.entries[0]?.index ?? editorFirstPosition(book),
-        level: 1,
-        isSection: true
+  function cacheEditorToc(key, value) {
+    const bytes = JSON.stringify(value).length * 2;
+    if (bytes > EDITOR_TOC_CACHE_MAX_BYTES) return;
+    const previous = editorTocCache.get(key);
+    if (previous) { editorTocCacheBytes -= previous.bytes; editorTocCache.delete(key); }
+    while (editorTocCache.size && (editorTocCache.size >= EDITOR_TOC_CACHE_LIMIT ||
+        editorTocCacheBytes + bytes > EDITOR_TOC_CACHE_MAX_BYTES)) {
+      const oldest = editorTocCache.keys().next().value;
+      editorTocCacheBytes -= editorTocCache.get(oldest).bytes;
+      editorTocCache.delete(oldest);
+    }
+    editorTocCache.set(key, { value, bytes, createdAt: Date.now() });
+    editorTocCacheBytes += bytes;
+  }
+
+  function pumpEditorTocQueue() {
+    while (editorTocActive < EDITOR_TOC_MAX_CONCURRENT && editorTocQueue.length) {
+      const task = editorTocQueue.shift();
+      if (!editorWorkIsCurrent(task.generation)) { task.reject(editorCancelledError()); continue; }
+      editorTocActive += 1;
+      Promise.resolve().then(task.run).then(task.resolve, task.reject).finally(() => {
+        editorTocActive -= 1;
+        pumpEditorTocQueue();
       });
-      toc.push(...section.entries.map((item) => ({
-        ...item,
-        level: Number(item.level || 1) + 1
-      })));
     }
+  }
 
-    editorTocCache.set(key, toc);
-    return toc;
+  function requestEditorToc(book, structureKey = '', consumerIsCurrent = () => true) {
+    const key = editorTocCacheKey(book, structureKey);
+    const cached = readEditorTocCache(key);
+    if (cached) return Promise.resolve(cached);
+    if (editorTocInFlight.has(key)) {
+      const existing = editorTocInFlight.get(key);
+      if (existing.consumers.size < 64) existing.consumers.add(consumerIsCurrent);
+      return existing;
+    }
+    const generation = editorBackgroundGeneration;
+    if (!editorWorkIsCurrent(generation)) return Promise.reject(editorCancelledError());
+    if (editorTocQueue.length >= EDITOR_TOC_MAX_QUEUED) {
+      return Promise.reject(new Error('יש להמתין לסיום טעינת תוכן העניינים ולנסות שוב.'));
+    }
+    const consumers = new Set([consumerIsCurrent]);
+    const isCurrent = () => editorWorkIsCurrent(generation) && [...consumers].some((needed) => needed());
+    const promise = new Promise((resolve, reject) => {
+      editorTocQueue.push({ generation, resolve, reject, run: async () => {
+        if (!isCurrent()) throw editorCancelledError();
+        const bookId = String(book?.bookId || book?.title || '').trim();
+        let value;
+        if (structureKey) {
+          value = normalizeEditorTocEntries(unwrapHostResponse(await window.Otzaria.call('library.getBookAltToc', {
+            bookId, structureKey
+          })));
+        } else {
+          const regular = await editorLibraryCall('library.getBookToc', book, {}, isCurrent);
+          if (!isCurrent()) throw editorCancelledError();
+          let structures = [];
+          if (bookId) {
+            try {
+              structures = unwrapHostResponse(await window.Otzaria.call('library.listBookAltStructures', { bookId }));
+            } catch (error) {
+              // Older supported hosts can explicitly lack this optional API.
+              if (!/unsupported|not[_ ]?implemented|unknown[_ ]?method|method[_ ]?not[_ ]?found/i.test(String(error?.code || '') + ' ' + String(error?.message || ''))) throw error;
+            }
+          }
+          value = normalizeEditorTocEntries(regular).concat((Array.isArray(structures) ? structures : [])
+            .filter((structure) => structure?.key).map((structure) => ({
+              text: String(structure.heTitle || structure.title || 'חלוקה נוספת'),
+              structureKey: String(structure.key), isAlternative: true
+            })));
+        }
+        if (!isCurrent()) throw editorCancelledError();
+        cacheEditorToc(key, value);
+        return value;
+      } });
+    });
+    promise.consumers = consumers;
+    editorTocInFlight.set(key, promise);
+    promise.finally(() => {
+      if (editorTocInFlight.get(key) === promise) editorTocInFlight.delete(key);
+    }).catch(() => {});
+    pumpEditorTocQueue();
+    return promise;
+  }
+
+  function loadEditorToc(book, isCurrent) {
+    return requestEditorToc(book, '', isCurrent);
+  }
+
+  async function expandEditorAlternative(select, book, currentIndex, isCurrent = () => true) {
+    if (!select.value.startsWith('alt:')) return false;
+    const structureKey = select.value.slice(4);
+    const selected = select.selectedOptions[0];
+    const generation = editorBackgroundGeneration;
+    select.disabled = true;
+    // Preserve the actual saved position while the structure is loading; an
+    // immediate Add click must not interpret "alt:key" as position zero.
+    select.value = String(editorNormalizeIndex(book, currentIndex));
+    try {
+      const entries = await requestEditorToc(book, structureKey, () =>
+        isCurrent() && select.isConnected && Boolean(select.closest('dialog')?.open));
+      if (!editorWorkIsCurrent(generation) || !isCurrent() || !select.isConnected) return true;
+      if (!entries.length) { setCardStatus('לא נמצאו מיקומים בחלוקה שנבחרה.'); return true; }
+      const marker = document.createElement('option');
+      marker.textContent = selected?.textContent || '';
+      marker.disabled = true;
+      marker.dataset.i18nSkip = '';
+      select.insertBefore(marker, selected || null);
+      for (const item of entries) {
+        const option = document.createElement('option');
+        option.value = String(item.index);
+        option.textContent = item.displayText || item.text || `מיקום ${item.index}`;
+        option.dataset.i18nSkip = '';
+        option.disabled = Boolean(item.isGroup || item.isSection);
+        select.insertBefore(option, selected || null);
+      }
+      selected?.remove();
+      setCardStatus('תוכן העניינים נטען. בחר את המיקום הרצוי.');
+    } catch (error) {
+      if (error.name !== 'AbortError' && editorWorkIsCurrent(generation) && isCurrent()) setCardStatus('טעינת תוכן העניינים נכשלה. אפשר לבחור שוב ולנסות שנית.', true);
+    } finally {
+      if (editorWorkIsCurrent(generation) && isCurrent()) {
+        select.disabled = false;
+        select.value = String(editorNormalizeIndex(book, currentIndex));
+      }
+    }
+    return true;
   }
 
   function fillEditorToc(select, toc, currentIndex, book) {
@@ -3317,9 +3900,12 @@
 
     for (const item of toc) {
       const option = document.createElement('option');
-      option.value = String(Number(item.index));
+      option.value = item.isAlternative ? `alt:${item.structureKey}` : String(Number(item.index));
+      option.dataset.i18nSkip = '';
       const text = item.text || `מיקום ${item.index}`;
-      if (item.isSection) {
+      if (item.isAlternative) {
+        option.textContent = `▸ ${text}…`;
+      } else if (item.isSection) {
         option.textContent = `━━ ${text} ━━`;
         option.className = 'toc-section-option';
         option.disabled = true;
@@ -3365,6 +3951,7 @@
   }
 
   function hideCardSuggestions() {
+    cardSearchSequence += 1;
     clearTimeout(cardSuggestionTimer);
     cardSuggestionTimer = null;
     cardSuggestionMatches = [];
@@ -3429,7 +4016,7 @@
   function askEditorBookConfirmation(book, hasNext) {
     return new Promise((resolve) => {
       const resumeEditor = cardEditor.open;
-      if (resumeEditor) cardEditor.close();
+      if (resumeEditor) { flushCardEditorRecovery(); cardEditor.close(); }
 
       cardPreviewTitle.textContent = book.title;
       cardPreviewDetails.textContent =
@@ -3477,21 +4064,33 @@
     const requestId = ++cardPreviewRequestId;
     fillEditorToc(cardPreviewTocSelect, [], location.index, book);
     cardPreviewTocLabel.classList.add('hidden');
+    cardPreviewTocLabel.textContent = 'תוכן עניינים';
     cardPreviewTocSelect.classList.add('hidden');
+    cardPreviewTocSelect.disabled = false;
 
-    void loadEditorPreview(book).then((preview) => {
+    const isCurrent = () => requestId === cardPreviewRequestId && !pluginSuspended && document.visibilityState !== 'hidden';
+    cardPreviewTocSelect.onchange = () => {
+      if (isCurrent()) void expandEditorAlternative(cardPreviewTocSelect, book, location.index, isCurrent);
+    };
+    void loadEditorPreview(book, isCurrent).then((preview) => {
       if (requestId !== cardPreviewRequestId || !cardPreviewDialog.open) return;
       cardPreviewContent.textContent = preview;
     });
 
-    void loadEditorToc(book).then((toc) => {
+    void loadEditorToc(book, isCurrent).then((toc) => {
       if (requestId !== cardPreviewRequestId || !cardPreviewDialog.open) return;
       fillEditorToc(cardPreviewTocSelect, toc, location.index, book);
       cardPreviewTocLabel.classList.toggle('hidden', !toc.length);
       cardPreviewTocSelect.classList.toggle('hidden', !toc.length);
+    }).catch((error) => {
+      if (error.name !== 'AbortError' && isCurrent() && cardPreviewDialog.open) {
+        cardPreviewTocLabel.classList.remove('hidden');
+        cardPreviewTocLabel.textContent = 'תוכן העניינים לא נטען. אפשר להוסיף את הספר ולנסות שוב בעורך.';
+      }
     });
 
     const decision = await askEditorBookConfirmation(book, hasNext);
+    if (requestId !== cardPreviewRequestId) return 'cancel';
     if (requestId === cardPreviewRequestId) cardPreviewRequestId += 1;
     if (decision !== 'add') return decision;
 
@@ -3507,10 +4106,18 @@
         setCardStatus(`הספר “${book.title}” כבר נמצא בכרטיס במיקום זה.`, true);
         return 'duplicate';
       }
+      if (existing.positions.length >= CARD_MAX_POSITIONS_PER_BOOK) {
+        setCardStatus(`אפשר להוסיף עד ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר.`, true);
+        return 'cancel';
+      }
       existing.positions.push({ index: selectedIndex });
       existing.index = existing.positions[0]?.index ?? selectedIndex;
       setCardStatus(`נוסף מיקום נוסף עבור “${book.title}”.`);
     } else {
+      if (editingCardBooks.length >= CARD_MAX_BOOKS) {
+        setCardStatus(`אפשר להוסיף עד ${CARD_MAX_BOOKS} ספרים לכרטיס.`, true);
+        return 'cancel';
+      }
       book.positions = [{ index: selectedIndex }];
       book.index = selectedIndex;
       book.positionMode = 'fixed';
@@ -3526,96 +4133,155 @@
 
   async function previewSearchMatches() {
     const query = cardBookSearch.value.trim();
-    await searchBooksForCard(query);
-    if (!cardSuggestionMatches.length) return;
+    const matches = await searchBooksForCard(query);
+    if (!matches.length) return;
 
-    for (let index = 0; index < cardSuggestionMatches.length; index += 1) {
+    for (let index = 0; index < matches.length; index += 1) {
       const decision = await confirmAndAddEditorBook(
-        cardSuggestionMatches[index],
-        index < cardSuggestionMatches.length - 1
+        matches[index],
+        index < matches.length - 1
       );
       if (decision === 'add' || decision === 'cancel' || decision === 'duplicate') break;
     }
   }
 
   function normalizeEditingCardLayoutRules() {
-    editingCardLayoutRules = sanitizeCardLayoutRules(editingCardLayoutRules, editingCardBooks.length);
+    // Preserve a partly edited group. Validation belongs to explicit save;
+    // removing one of two checkboxes must not delete the group itself.
+    editingCardLayoutRules = editingCardLayoutRules.filter((rule) => rule && typeof rule === 'object');
+    for (const rule of editingCardLayoutRules) {
+      rule.mode = rule.mode === 'side' ? 'side' : 'large';
+      rule.bookIndexes = [...new Set((rule.bookIndexes || []).filter((index) =>
+        Number.isInteger(index) && index >= 0 && index < editingCardBooks.length))].sort((a, b) => a - b);
+    }
+  }
+
+  function remapEditingCardLayoutRules(previousBooks) {
+    const newIndexes = new Map(editingCardBooks.map((book, index) => [book, index]));
+    for (const rule of editingCardLayoutRules) {
+      rule.bookIndexes = (rule.bookIndexes || []).map((index) => newIndexes.get(previousBooks[index]))
+        .filter(Number.isInteger).sort((a, b) => a - b);
+    }
+  }
+
+  function moveEditorBook(book, toIndex) {
+    const from = editingCardBooks.indexOf(book);
+    if (from < 0 || toIndex < 0 || toIndex >= editingCardBooks.length || from === toIndex) return;
+    const previousBooks = [...editingCardBooks];
+    editingCardBooks.splice(from, 1);
+    editingCardBooks.splice(toIndex, 0, book);
+    remapEditingCardLayoutRules(previousBooks);
+    renderEditorBooks();
+  }
+
+  function renderCardLayoutRuleChoices(rule, entry) {
+    const body = entry.body;
+    body.replaceChildren();
+    if (!entry.element.open) return;
+    const mode = document.createElement('select');
+    mode.className = 'card-layout-rule-mode';
+    mode.innerHTML = '<option value="side">הספרים האלה ייפתחו זה לצד זה</option><option value="large">הספרים האלה ייפתחו בחלונית גדולה</option>';
+    mode.value = rule.mode;
+    mode.setAttribute('aria-label', 'אופן פתיחה לקבוצה');
+    const hint = document.createElement('div');
+    hint.className = 'card-layout-rule-hint';
+    const updateHint = () => {
+      hint.textContent = rule.mode === 'side'
+        ? 'בחר בדיוק שני ספרים שייפתחו יחד.'
+        : 'בחר ספר אחד או יותר; הם ייפתחו בחלוניות גדולות לפי הסדר בכרטיס.';
+    };
+    updateHint();
+    mode.addEventListener('change', () => {
+      rule.mode = mode.value;
+      updateHint();
+      if (rule.mode === 'side' && rule.bookIndexes.length !== 2) setCardStatus('בפתיחה זה לצד זה יש לבחור בדיוק שני ספרים.');
+    });
+    const choices = document.createElement('div');
+    choices.className = 'card-layout-rule-choices';
+    editingCardBooks.forEach((book, bookIndex) => {
+      const label = document.createElement('label');
+      label.className = 'card-layout-book-choice';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = rule.bookIndexes.includes(bookIndex);
+      checkbox.addEventListener('change', () => {
+        const index = editingCardBooks.indexOf(book);
+        if (index < 0) return;
+        if (checkbox.checked && rule.mode === 'side' && rule.bookIndexes.length >= 2) {
+          checkbox.checked = false;
+          setCardStatus('בפתיחה זה לצד זה אפשר לבחור בדיוק שני ספרים.');
+          return;
+        }
+        rule.bookIndexes = checkbox.checked
+          ? [...new Set([...rule.bookIndexes, index])].sort((a, b) => a - b)
+          : rule.bookIndexes.filter((candidate) => candidate !== index);
+        entry.summary.textContent = `קבוצה ${editingCardLayoutRules.indexOf(rule) + 1} · ${rule.bookIndexes.length} ספרים`;
+        setCardStatus(rule.mode === 'side' && rule.bookIndexes.length !== 2
+          ? 'בפתיחה זה לצד זה יש לבחור בדיוק שני ספרים.' : '');
+      });
+      const text = document.createElement('span');
+      text.dataset.i18nSkip = '';
+      text.textContent = `${bookIndex + 1}. ${book.title}`;
+      label.append(checkbox, text);
+      choices.append(label);
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary card-layout-rule-remove';
+    remove.textContent = 'הסר קבוצה';
+    remove.addEventListener('click', () => {
+      const index = editingCardLayoutRules.indexOf(rule);
+      if (index < 0) return;
+      editingCardLayoutRules.splice(index, 1);
+      renderCardLayoutRules();
+      persistCardEditorRecovery();
+    });
+    body.append(mode, hint, choices, remove);
   }
 
   function renderCardLayoutRules() {
     if (!cardLayoutRules) return;
+    if (advancedCardOptions.classList.contains('hidden')) {
+      cardLayoutRules.replaceChildren();
+      editorLayoutRows.clear();
+      expandedEditorLayoutRule = null;
+      return;
+    }
     normalizeEditingCardLayoutRules();
-    cardLayoutRules.replaceChildren();
+    const live = new Set(editingCardLayoutRules);
+    for (const [rule, entry] of editorLayoutRows) {
+      if (!live.has(rule)) { entry.element.remove(); editorLayoutRows.delete(rule); }
+    }
     cardLayoutRulesEmpty?.classList.toggle('hidden', editingCardLayoutRules.length > 0);
     editingCardLayoutRules.forEach((rule, ruleIndex) => {
-      const section = document.createElement('section');
-      section.className = 'card-layout-rule';
-      const header = document.createElement('div');
-      header.className = 'card-layout-rule-header';
-      const title = document.createElement('strong');
-      title.textContent = `קבוצה ${ruleIndex + 1}`;
-      const mode = document.createElement('select');
-      mode.className = 'card-layout-rule-mode';
-      mode.innerHTML = '<option value="side">הספרים האלה ייפתחו זה לצד זה</option><option value="large">הספרים האלה ייפתחו בחלונית גדולה</option>';
-      mode.value = rule.mode;
-      mode.setAttribute('aria-label', `אופן פתיחה לקבוצה ${ruleIndex + 1}`);
-      mode.addEventListener('change', () => {
-        if (mode.value === 'side' && rule.bookIndexes.length !== 2) {
-          setCardStatus('בפתיחה זה לצד זה יש לבחור בדיוק שני ספרים.');
-          mode.value = rule.mode;
-          return;
-        }
-        rule.mode = mode.value;
-        renderCardLayoutRules();
-        persistCardEditorRecovery();
-      });
-      header.append(title, mode);
-      const hint = document.createElement('div');
-      hint.className = 'card-layout-rule-hint';
-      hint.textContent = rule.mode === 'side'
-        ? 'בחר בדיוק שני ספרים שייפתחו יחד.'
-        : 'בחר ספר אחד או יותר; הם ייפתחו בחלוניות גדולות לפי הסדר בכרטיס.';
-      const choices = document.createElement('div');
-      choices.className = 'card-layout-rule-choices';
-      editingCardBooks.forEach((book, bookIndex) => {
-        const label = document.createElement('label');
-        label.className = 'card-layout-book-choice';
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = rule.bookIndexes.includes(bookIndex);
-        checkbox.addEventListener('change', () => {
-          let next = [...rule.bookIndexes];
-          if (checkbox.checked) {
-            if (rule.mode === 'side' && next.length >= 2) {
-              checkbox.checked = false;
-              setCardStatus('בפתיחה זה לצד זה אפשר לבחור בדיוק שני ספרים.');
-              return;
+      let entry = editorLayoutRows.get(rule);
+      if (!entry) {
+        const element = document.createElement('details');
+        element.className = 'card-layout-rule';
+        const summary = document.createElement('summary');
+        summary.className = 'card-layout-rule-header';
+        const body = document.createElement('div');
+        entry = { element, summary, body };
+        element.append(summary, body);
+        element.addEventListener('toggle', () => {
+          if (element.open) {
+            for (const [otherRule, other] of editorLayoutRows) {
+              if (otherRule !== rule && other.element.open) {
+                other.element.open = false;
+                other.body.replaceChildren();
+              }
             }
-            if (!next.includes(bookIndex)) next.push(bookIndex);
-          } else next = next.filter((index) => index !== bookIndex);
-          if (rule.mode === 'side' && next.length !== 2) {
-            setCardStatus('בפתיחה זה לצד זה יש לבחור בדיוק שני ספרים.');
-          } else setCardStatus('');
-          rule.bookIndexes = next.sort((x,y) => x-y);
-          renderCardLayoutRules();
-          persistCardEditorRecovery();
+            expandedEditorLayoutRule = rule;
+          } else if (expandedEditorLayoutRule === rule) expandedEditorLayoutRule = null;
+          renderCardLayoutRuleChoices(rule, entry);
         });
-        const text = document.createElement('span');
-        text.textContent = `${bookIndex + 1}. ${book.title}`;
-        label.append(checkbox, text);
-        choices.append(label);
-      });
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'secondary card-layout-rule-remove';
-      remove.textContent = 'הסר קבוצה';
-      remove.addEventListener('click', () => {
-        editingCardLayoutRules.splice(ruleIndex, 1);
-        renderCardLayoutRules();
-        persistCardEditorRecovery();
-      });
-      section.append(header, hint, choices, remove);
-      cardLayoutRules.append(section);
+        editorLayoutRows.set(rule, entry);
+      }
+      entry.summary.textContent = `קבוצה ${ruleIndex + 1} · ${rule.bookIndexes.length} ספרים`;
+      if (cardLayoutRules.children[ruleIndex] !== entry.element) {
+        cardLayoutRules.insertBefore(entry.element, cardLayoutRules.children[ruleIndex] || null);
+      }
+      if (entry.element.open) renderCardLayoutRuleChoices(rule, entry);
     });
   }
 
@@ -3624,215 +4290,221 @@
       setCardStatus('כדי ליצור קבוצת פתיחה צריך לפחות שני ספרים בכרטיס.');
       return;
     }
-    editingCardLayoutRules.push({ mode: 'side', bookIndexes: [0, 1] });
+    if (editingCardLayoutRules.length >= 100) {
+      setCardStatus('אפשר להוסיף עד 100 קבוצות פתיחה בכרטיס.', true);
+      return;
+    }
+    const rule = { mode: 'side', bookIndexes: [0, 1] };
+    editingCardLayoutRules.push(rule);
     renderCardLayoutRules();
+    const entry = editorLayoutRows.get(rule);
+    if (entry) entry.element.open = true;
     persistCardEditorRecovery();
   }
 
-  function renderEditorBooks() {
-    cardBooks.replaceChildren();
-    cardBooksCount.textContent = String(editingCardBooks.length);
-    normalizeEditingCardLayoutRules();
-    renderCardLayoutRules();
+  function createEditorPositionRow(book, position, entry) {
+    const row = document.createElement('div');
+    const positionInput = document.createElement('input');
+    const tocButton = document.createElement('button');
+    const remove = document.createElement('button');
+    const tocSelect = document.createElement('select');
+    row.className = 'position-entry';
+    position.index = editorNormalizeIndex(book, position.index);
+    positionInput.className = 'index-input';
+    positionInput.type = 'number';
+    positionInput.min = String(editorFirstPosition(book));
+    positionInput.step = '1';
+    positionInput.value = String(position.index);
+    positionInput.setAttribute('aria-label', `${positionUnit(book.type)} עבור ${book.title}`);
+    tocButton.type = 'button';
+    tocButton.className = 'position-toc-button secondary';
+    tocButton.textContent = '☰';
+    tocButton.title = 'בחר מיקום מתוכן העניינים';
+    tocButton.setAttribute('aria-label', 'בחר מיקום מתוכן העניינים');
+    remove.type = 'button';
+    remove.className = 'remove-position icon-button';
+    remove.textContent = '×';
+    remove.title = 'מחק מבואה זו';
+    remove.setAttribute('aria-label', 'מחק מבואה זו');
+    tocSelect.className = 'position-toc-select hidden';
+    tocSelect.setAttribute('aria-label', `תוכן עניינים עבור ${book.title}`);
+    positionInput.addEventListener('input', () => {
+      position.index = editorNormalizeIndex(book, positionInput.value);
+      delete position.ref;
+      book.index = book.positions[0]?.index ?? editorFirstPosition(book);
+      entry.updateSummary();
+      // The form's single bubbling input listener schedules recovery.
+    });
+    tocButton.addEventListener('click', async () => {
+      const generation = editorBackgroundGeneration;
+      tocButton.disabled = true;
+      tocButton.textContent = '…';
+      try {
+        const toc = await loadEditorToc(book, () => row.isConnected && cardEditor.open);
+        if (!editorWorkIsCurrent(generation) || !row.isConnected || !cardEditor.open) return;
+        if (!toc.length) { setCardStatus(`תוכן עניינים אינו זמין עבור “${book.title}”.`); return; }
+        fillEditorToc(tocSelect, toc, position.index, book);
+        tocSelect.classList.remove('hidden');
+        tocSelect.focus();
+      } catch (error) {
+        if (error.name !== 'AbortError' && editorWorkIsCurrent(generation)) setCardStatus('טעינת תוכן העניינים נכשלה. אפשר לנסות שוב.', true);
+      } finally {
+        tocButton.disabled = false;
+        tocButton.textContent = '☰';
+      }
+    });
+    tocSelect.addEventListener('change', () => {
+      if (tocSelect.value.startsWith('alt:')) {
+        void expandEditorAlternative(tocSelect, book, position.index);
+        return;
+      }
+      position.index = editorNormalizeIndex(book, tocSelect.value);
+      delete position.ref;
+      book.index = book.positions[0]?.index ?? editorFirstPosition(book);
+      positionInput.value = String(position.index);
+      entry.updateSummary();
+    });
+    remove.addEventListener('click', () => {
+      const index = book.positions.indexOf(position);
+      if (index < 0 || book.positions.length <= 1) return;
+      book.positions.splice(index, 1);
+      book.index = book.positions[0]?.index ?? editorFirstPosition(book);
+      entry.update();
+      persistCardEditorRecovery();
+      setCardStatus(`המיקום הוסר מ“${book.title}”.`);
+    });
+    row.append(positionInput, tocButton, remove, tocSelect);
+    return { element: row, input: positionInput, remove };
+  }
 
-    editingCardBooks.forEach((book, bookIndex) => {
-      const card = cardBookTemplate.content.firstElementChild.cloneNode(true);
+  function createEditorBookRow(book) {
+    const card = cardBookTemplate.content.firstElementChild.cloneNode(true);
+    const moveUp = card.querySelector('.move-book-up');
+    const moveDown = card.querySelector('.move-book-down');
+    const mode = card.querySelector('.position-mode-select');
+    const positionInputs = card.querySelector('.position-inputs');
+    const urlElement = card.querySelector('.book-url');
+    const linkLine = document.createElement('span');
+    const positionsLine = document.createElement('span');
+    linkLine.className = 'book-direct-link';
+    linkLine.dataset.i18nSkip = '';
+    linkLine.textContent = editorBookUrl(book);
+    linkLine.title = linkLine.textContent;
+    positionsLine.className = 'book-position-summary';
+    urlElement.replaceChildren(linkLine, positionsLine);
+    const entry = { element: card, positions: new Map() };
+    entry.updateSummary = () => {
+      const summary = `מיקומים: ${book.positions.map((position) => editorNormalizeIndex(book, position.index)).join(', ')}`;
+      if (positionsLine.textContent !== summary) positionsLine.textContent = summary;
+    };
+    const applyMode = () => {
+      const fixed = book.positionMode !== 'last';
+      card.querySelectorAll('.fixed-position-control').forEach((item) => item.classList.toggle('hidden', !fixed));
+      card.querySelector('.duplicate-book-position').classList.toggle('hidden', !fixed);
+    };
+    card.querySelector('.book-title').textContent = book.title;
+    card.querySelector('.positions-label').textContent = positionUnit(book.type);
+    moveUp.setAttribute('aria-label', `העבר את “${book.title}” למעלה`);
+    moveDown.setAttribute('aria-label', `העבר את “${book.title}” למטה`);
+    moveUp.addEventListener('click', () => moveEditorBook(book, editingCardBooks.indexOf(book) - 1));
+    moveDown.addEventListener('click', () => moveEditorBook(book, editingCardBooks.indexOf(book) + 1));
+    mode.addEventListener('change', () => {
+      book.positionMode = mode.value === 'last' ? 'last' : 'fixed';
+      applyMode();
+    });
+    card.addEventListener('dragstart', (event) => {
+      draggingEditorBookIndex = editingCardBooks.indexOf(book);
+      card.classList.add('dragging');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', String(draggingEditorBookIndex));
+      }
+    });
+    card.addEventListener('dragover', (event) => { event.preventDefault(); card.classList.add('drag-over'); });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', (event) => {
+      event.preventDefault();
+      const from = draggingEditorBookIndex ?? Number(event.dataTransfer?.getData('text/plain'));
+      const moved = editingCardBooks[from];
+      if (moved) moveEditorBook(moved, editingCardBooks.indexOf(book));
+      draggingEditorBookIndex = null;
+      card.classList.remove('drag-over');
+    });
+    card.addEventListener('dragend', () => {
+      draggingEditorBookIndex = null;
+      card.classList.remove('dragging', 'drag-over');
+    });
+    card.querySelector('.remove-book').addEventListener('click', () => {
+      const index = editingCardBooks.indexOf(book);
+      if (index < 0) return;
+      const previousBooks = [...editingCardBooks];
+      editingCardBooks.splice(index, 1);
+      remapEditingCardLayoutRules(previousBooks);
+      renderEditorBooks();
+    });
+    card.querySelector('.duplicate-book-position').addEventListener('click', () => {
+      if (book.positions.length >= CARD_MAX_POSITIONS_PER_BOOK) {
+        setCardStatus(`אפשר להוסיף עד ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר.`, true);
+        return;
+      }
+      const last = book.positions.at(-1)?.index ?? editorFirstPosition(book);
+      book.positions.push({ index: editorNormalizeIndex(book, last) });
+      entry.update();
+      persistCardEditorRecovery();
+      setCardStatus(`נוסף מיקום נוסף עבור “${book.title}”. בחר את המיקום הרצוי.`);
+    });
+    entry.update = () => {
+      const bookIndex = editingCardBooks.indexOf(book);
       card.dataset.bookIndex = String(bookIndex);
-      card.classList.toggle('has-multiple-positions', book.positions.length > 1);
-
-      const moveUp = card.querySelector('.move-book-up');
-      const moveDown = card.querySelector('.move-book-down');
       moveUp.disabled = bookIndex === 0;
       moveDown.disabled = bookIndex === editingCardBooks.length - 1;
-      moveUp.setAttribute('aria-label', `העבר את “${book.title}” למעלה`);
-      moveDown.setAttribute('aria-label', `העבר את “${book.title}” למטה`);
-      moveUp.addEventListener('click', () => {
-        if (bookIndex === 0) return;
-        [editingCardBooks[bookIndex - 1], editingCardBooks[bookIndex]] =
-          [editingCardBooks[bookIndex], editingCardBooks[bookIndex - 1]];
-        renderEditorBooks();
-      });
-      moveDown.addEventListener('click', () => {
-        if (bookIndex >= editingCardBooks.length - 1) return;
-        [editingCardBooks[bookIndex + 1], editingCardBooks[bookIndex]] =
-          [editingCardBooks[bookIndex], editingCardBooks[bookIndex + 1]];
-        renderEditorBooks();
-      });
-
-      card.querySelector('.book-title').textContent = book.title;
-      card.querySelector('.book-details').textContent =
-        `${bookTypeLabel(book.type)} · ` +
+      card.classList.toggle('has-multiple-positions', book.positions.length > 1);
+      const details = `${bookTypeLabel(book.type)} · ` +
         (numericBookId(book.id) === null ? 'פתיחה לפי שם' : `ID ${book.id}`) +
         (book.path ? ` · ${book.path}` : '') +
         (book.positions.length > 1 ? ` · ${book.positions.length} מיקומים` : '');
-
-      const urlElement = card.querySelector('.book-url');
-      const updateUrl = () => {
-        const linkLine = document.createElement('span');
-        const positionsLine = document.createElement('span');
-        linkLine.className = 'book-direct-link';
-        linkLine.textContent = editorBookUrl(book);
-        linkLine.title = linkLine.textContent;
-        positionsLine.className = 'book-position-summary';
-        positionsLine.textContent =
-          `מיקומים: ${book.positions.map((position) =>
-            editorNormalizeIndex(book, position.index)).join(', ')}`;
-        urlElement.replaceChildren(linkLine, positionsLine);
-      };
-      updateUrl();
-
-      const mode = card.querySelector('.position-mode-select');
+      const detailsElement = card.querySelector('.book-details');
+      if (detailsElement.textContent !== details) detailsElement.textContent = details;
       mode.value = book.positionMode === 'last' ? 'last' : 'fixed';
-      card.querySelector('.positions-label').textContent = positionUnit(book.type);
-
-      const applyMode = () => {
-        const fixed = mode.value === 'fixed';
-        card.querySelectorAll('.fixed-position-control').forEach((item) =>
-          item.classList.toggle('hidden', !fixed)
-        );
-        card.querySelector('.duplicate-book-position').classList.toggle('hidden', !fixed);
-      };
-      mode.addEventListener('change', () => {
-        book.positionMode = mode.value === 'last' ? 'last' : 'fixed';
-        applyMode();
-        persistCardEditorRecovery();
-      });
       applyMode();
-
-      const positionInputs = card.querySelector('.position-inputs');
-      book.positions.forEach((position, positionIndex) => {
-        const row = document.createElement('div');
-        const input = document.createElement('input');
-        const tocButton = document.createElement('button');
-        const remove = document.createElement('button');
-        const tocSelect = document.createElement('select');
-
-        row.className = 'position-entry';
-        position.index = editorNormalizeIndex(book, position.index);
-
-        input.className = 'index-input';
-        input.type = 'number';
-        input.min = String(editorFirstPosition(book));
-        input.step = '1';
-        input.value = String(position.index);
-        input.setAttribute('aria-label', `${positionUnit(book.type)} עבור ${book.title}`);
-
-        tocButton.type = 'button';
-        tocButton.className = 'position-toc-button secondary hidden';
-        tocButton.textContent = '☰';
-        tocButton.title = 'בחר מיקום מתוכן העניינים';
-        tocButton.setAttribute('aria-label', 'בחר מיקום מתוכן העניינים');
-
-        remove.type = 'button';
-        remove.className = 'remove-position icon-button';
-        remove.textContent = '×';
-        remove.title = 'מחק מבואה זו';
-        remove.setAttribute('aria-label', 'מחק מבואה זו');
-        remove.classList.toggle('hidden', book.positions.length === 1);
-
-        tocSelect.className = 'position-toc-select hidden';
-        tocSelect.setAttribute('aria-label', `תוכן עניינים עבור ${book.title}`);
-
-        input.addEventListener('input', () => {
-          position.index = editorNormalizeIndex(book, input.value);
-          delete position.ref;
-          book.index = book.positions[0]?.index ?? editorFirstPosition(book);
-          updateUrl();
-          persistCardEditorRecovery();
-        });
-
-        tocButton.addEventListener('click', async () => {
-          tocButton.disabled = true;
-          tocButton.textContent = '…';
-          const toc = await loadEditorToc(book);
-          tocButton.disabled = false;
-          tocButton.textContent = '☰';
-          if (!toc.length) {
-            tocButton.classList.add('hidden');
-            setCardStatus(`תוכן עניינים אינו זמין עבור “${book.title}”.`);
-            return;
-          }
-          fillEditorToc(tocSelect, toc, position.index, book);
-          tocSelect.classList.remove('hidden');
-        });
-
-        tocSelect.addEventListener('change', () => {
-          position.index = editorNormalizeIndex(book, tocSelect.value);
-          delete position.ref;
-          book.index = book.positions[0]?.index ?? editorFirstPosition(book);
-          input.value = String(position.index);
-          updateUrl();
-          persistCardEditorRecovery();
-        });
-
-        remove.addEventListener('click', () => {
-          book.positions.splice(positionIndex, 1);
-          book.index = book.positions[0]?.index ?? editorFirstPosition(book);
-          renderEditorBooks();
-          setCardStatus(`המיקום הוסר מ“${book.title}”.`);
-        });
-
-        row.append(input, tocButton, remove, tocSelect);
-        positionInputs.append(row);
-      });
-
-      void loadEditorToc(book).then((toc) => {
-        if (!toc.length || !card.isConnected) return;
-        card.querySelectorAll('.position-toc-button')
-          .forEach((button) => button.classList.remove('hidden'));
-      }).catch(() => {});
-
-      card.addEventListener('dragstart', (event) => {
-        draggingEditorBookIndex = bookIndex;
-        card.classList.add('dragging');
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = 'move';
-          event.dataTransfer.setData('text/plain', String(bookIndex));
+      const livePositions = new Set(book.positions);
+      for (const [position, positionRow] of entry.positions) {
+        if (!livePositions.has(position)) { positionRow.element.remove(); entry.positions.delete(position); }
+      }
+      book.positions.forEach((position, index) => {
+        let positionRow = entry.positions.get(position);
+        if (!positionRow) {
+          positionRow = createEditorPositionRow(book, position, entry);
+          entry.positions.set(position, positionRow);
+        }
+        positionRow.remove.classList.toggle('hidden', book.positions.length === 1);
+        if (positionInputs.children[index] !== positionRow.element) {
+          positionInputs.insertBefore(positionRow.element, positionInputs.children[index] || null);
         }
       });
-      card.addEventListener('dragover', (event) => {
-        event.preventDefault();
-        card.classList.add('drag-over');
-      });
-      card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
-      card.addEventListener('drop', (event) => {
-        event.preventDefault();
-        const from = draggingEditorBookIndex ??
-          Number(event.dataTransfer?.getData('text/plain'));
-        if (!Number.isInteger(from) || from < 0 ||
-            from >= editingCardBooks.length || from === bookIndex) return;
-        const [moved] = editingCardBooks.splice(from, 1);
-        editingCardBooks.splice(bookIndex, 0, moved);
-        draggingEditorBookIndex = null;
-        renderEditorBooks();
-      });
-      card.addEventListener('dragend', () => {
-        draggingEditorBookIndex = null;
-        card.classList.remove('dragging', 'drag-over');
-      });
+      entry.updateSummary();
+    };
+    return entry;
+  }
 
-      card.querySelector('.remove-book').addEventListener('click', () => {
-        editingCardBooks.splice(bookIndex, 1);
-        renderEditorBooks();
-      });
-
-      card.querySelector('.duplicate-book-position').addEventListener('click', () => {
-        const last = book.positions.at(-1)?.index ?? editorFirstPosition(book);
-        book.positions.push({ index: editorNormalizeIndex(book, last) });
-        renderEditorBooks();
-        setCardStatus(`נוסף מיקום נוסף עבור “${book.title}”. בחר את המיקום הרצוי.`);
-      });
-
-      cardBooks.append(card);
-    });
-
-    if (!editingCardBooks.length) {
-      setCardStatus('עדיין לא נוספו ספרים לכרטיס.');
-    } else if (cardEditorStatus.textContent === 'עדיין לא נוספו ספרים לכרטיס.') {
-      setCardStatus('');
+  function renderEditorBooks() {
+    cardBooksCount.textContent = String(editingCardBooks.length);
+    const liveBooks = new Set(editingCardBooks);
+    for (const [book, entry] of editorBookRows) {
+      if (!liveBooks.has(book)) { entry.element.remove(); editorBookRows.delete(book); }
     }
+    editingCardBooks.forEach((book, bookIndex) => {
+      let entry = editorBookRows.get(book);
+      if (!entry) { entry = createEditorBookRow(book); editorBookRows.set(book, entry); }
+      entry.update();
+      if (cardBooks.children[bookIndex] !== entry.element) cardBooks.insertBefore(entry.element, cardBooks.children[bookIndex] || null);
+    });
+    renderCardLayoutRules();
+    if (!editingCardBooks.length) setCardStatus('עדיין לא נוספו ספרים לכרטיס.');
+    else if (cardEditorStatus.textContent === 'עדיין לא נוספו ספרים לכרטיס.') setCardStatus('');
     persistCardEditorRecovery();
   }
+
 
   function updateCardDraftNotice() {
     const count = suspendedCardDrafts.length;
@@ -3855,27 +4527,52 @@
     });
   }
 
-  async function setHostUnsavedChanges(hasChanges) {
-    const next = Boolean(hasChanges);
-    if (unsavedChangesState === next) return;
-    try {
-      await window.Otzaria.call('ui.setUnsavedChanges', {
-        hasChanges: next,
-        ...(next ? { message: window.HomeI18n?.language === 'en'
-          ? 'Unsaved card edits will be lost.'
-          : 'שינויים שלא נשמרו בכרטיס יאבדו.' } : {})
-      });
-      unsavedChangesState = next;
-    } catch (error) {
-      // This is a safety net only. Draft recovery remains authoritative.
-      console.warn('[home-page] Could not update unsaved-changes flag', error);
-    }
+  function setHostUnsavedChanges(hasChanges) {
+    if (desiredUnsavedChangesState !== Boolean(hasChanges)) unsavedChangesRetryAttempts = 0;
+    desiredUnsavedChangesState = Boolean(hasChanges);
+    clearTimeout(unsavedChangesRetryTimer);
+    unsavedChangesRetryTimer = null;
+    if (unsavedChangesRequest) return unsavedChangesRequest;
+    if (unsavedChangesState === desiredUnsavedChangesState) return Promise.resolve();
+    unsavedChangesRequest = Promise.resolve().then(async () => {
+      let failed = false;
+      try {
+        while (unsavedChangesState !== desiredUnsavedChangesState) {
+          const sent = desiredUnsavedChangesState;
+          try {
+            unwrapHostResponse(await window.Otzaria.call('ui.setUnsavedChanges', {
+              hasChanges: sent,
+              ...(sent ? { message: window.HomeI18n?.language === 'en'
+                ? 'Unsaved card edits will be lost.'
+                : 'שינויים שלא נשמרו בכרטיס יאבדו.' } : {})
+            }));
+            unsavedChangesState = sent;
+            unsavedChangesRetryAttempts = 0;
+          } catch (error) {
+            failed = true;
+            console.warn('[home-page] Could not update unsaved-changes flag', error);
+            break;
+          }
+        }
+      } finally {
+        unsavedChangesRequest = null;
+        // One bounded retry timer. Local synchronous recovery remains the
+        // authoritative fallback when the optional host flag is unavailable.
+        if (failed && unsavedChangesRetryAttempts < 2 && unsavedChangesState !== desiredUnsavedChangesState && !pluginSuspended && document.visibilityState !== 'hidden') {
+          unsavedChangesRetryAttempts += 1;
+          unsavedChangesRetryTimer = setTimeout(() => {
+            unsavedChangesRetryTimer = null;
+            void setHostUnsavedChanges(desiredUnsavedChangesState);
+          }, 2000);
+        }
+      }
+    });
+    return unsavedChangesRequest;
   }
 
-  function refreshCardEditorUnsavedState() {
-    if (!cardEditor.open || cardEditorBaselineSignature === null) return;
-    const current = cardEditorDraftSignature();
-    void setHostUnsavedChanges(current !== cardEditorBaselineSignature);
+  function refreshCardEditorUnsavedState(draft) {
+    if (cardEditorBaselineSignature === null || !draft) return;
+    void setHostUnsavedChanges(cardEditorDraftSignature(draft) !== cardEditorBaselineSignature);
   }
 
   function establishCardEditorBaseline({ dirty = false } = {}) {
@@ -3883,88 +4580,144 @@
     void setHostUnsavedChanges(dirty);
   }
 
-  function captureCardEditorDraft() {
-    if (!cardEditor.open) return null;
-    return {
-      draftId: currentCardDraftId || `new:${makeCardId()}`,
+  function captureCardEditorDraft({ allowClosed = false } = {}) {
+    if (!cardEditor.open && !(allowClosed && currentCardDraftId && cardEditorBaselineSignature !== null)) return null;
+    if (!currentCardDraftId) currentCardDraftId = `new:${makeCardId()}`;
+    // A single immutable snapshot per flush, shared by recovery and the dirty
+    // comparison. Neither path clones the book array again.
+    return cloneData({
+      draftId: currentCardDraftId,
       cardId: editingCardId,
-      books: cloneData(editingCardBooks),
+      books: editingCardBooks,
       name: cardName.value,
       conflictDefault: cardConflictDefault.value,
-      layoutRules: cloneData(editingCardLayoutRules),
+      layoutRules: editingCardLayoutRules,
       links: cardLinks.value,
       bookName: cardBookSearch.value,
       title: cardEditorTitle.textContent
-    };
+    });
+  }
+
+  function writeCardRecoveryList(list) {
+    if (list.length > CARD_EDITOR_DRAFT_LIMIT) throw new Error(`ניתן לשמור עד ${CARD_EDITOR_DRAFT_LIMIT} טיוטות. יש לשמור או לסגור טיוטה קיימת.`);
+    const serialized = JSON.stringify(list);
+    if (serialized.length * 2 > CARD_EDITOR_DRAFT_MAX_BYTES) {
+      throw new Error('טיוטות העריכה גדולות מדי לשחזור אוטומטי. יש לשמור כרטיסים או לסגור טיוטות קיימות.');
+    }
+    if (serialized !== lastCardRecoverySerialized) {
+      sessionStorage.setItem(CARD_EDITOR_DRAFTS_KEY, serialized);
+      lastCardRecoverySerialized = serialized;
+    }
+  }
+
+  function reportCardRecoveryError(error) {
+    console.warn('[home-page] Could not save editor recovery', error);
+    setCardStatus(error?.name === 'QuotaExceededError'
+      ? 'אין די מקום לשחזור אוטומטי של הטיוטה. יש לשמור את הכרטיס לפני יציאה; הטיוטות הקודמות לא נמחקו.'
+      : (error?.message || 'שמירת הטיוטה לשחזור נכשלה. יש לשמור את הכרטיס לפני יציאה.'), true);
   }
 
   function persistSuspendedCardDrafts() {
     try {
-      sessionStorage.setItem(
-        CARD_EDITOR_DRAFTS_KEY,
-        JSON.stringify(suspendedCardDrafts.slice(-CARD_EDITOR_DRAFT_LIMIT))
-      );
+      writeCardRecoveryList(suspendedCardDrafts);
+      updateCardDraftNotice();
+      return true;
     } catch (error) {
-      console.warn('[home-page] Could not save editor drafts', error);
+      reportCardRecoveryError(error);
+      updateCardDraftNotice();
+      return false;
     }
-    updateCardDraftNotice();
+  }
+
+  function clearCardRecoveryTimers() {
+    clearTimeout(cardRecoveryTimer);
+    clearTimeout(cardRecoveryMaxTimer);
+    cardRecoveryTimer = null;
+    cardRecoveryMaxTimer = null;
+    cardRecoveryPending = false;
+  }
+
+  function flushCardEditorRecovery() {
+    clearCardRecoveryTimers();
+    const draft = captureCardEditorDraft({ allowClosed: true });
+    if (!draft) return null;
+    try {
+      const list = [...suspendedCardDrafts.filter((item) => item.draftId !== draft.draftId), draft];
+      writeCardRecoveryList(list);
+      refreshCardEditorUnsavedState(draft);
+      return draft;
+    } catch (error) {
+      reportCardRecoveryError(error);
+      return false;
+    }
   }
 
   function persistCardEditorRecovery() {
-    try {
-      const draft = captureCardEditorDraft();
-      if (!draft) return;
-      const list = [
-        ...suspendedCardDrafts.filter((item) => item.draftId !== draft.draftId),
-        draft
-      ].slice(-CARD_EDITOR_DRAFT_LIMIT);
-      sessionStorage.setItem(CARD_EDITOR_DRAFTS_KEY, JSON.stringify(list));
-      refreshCardEditorUnsavedState();
-    } catch (error) {
-      console.warn('[home-page] Could not update editor recovery', error);
+    if (!cardEditor.open || cardEditorBaselineSignature === null) return;
+    // Mark dirty immediately without copying every book on each keystroke.
+    // Reverting exactly to the baseline clears the flag at the next flush.
+    void setHostUnsavedChanges(true);
+    clearTimeout(cardRecoveryTimer);
+    cardRecoveryTimer = setTimeout(flushCardEditorRecovery, CARD_EDITOR_RECOVERY_DELAY_MS);
+    if (!cardRecoveryPending) {
+      cardRecoveryPending = true;
+      cardRecoveryMaxTimer = setTimeout(flushCardEditorRecovery, CARD_EDITOR_RECOVERY_MAX_WAIT_MS);
     }
   }
 
   function loadCardEditorDrafts() {
     try {
-      const parsed = JSON.parse(sessionStorage.getItem(CARD_EDITOR_DRAFTS_KEY) || '[]');
+      const raw = sessionStorage.getItem(CARD_EDITOR_DRAFTS_KEY) || '[]';
+      const parsed = JSON.parse(raw);
       suspendedCardDrafts = Array.isArray(parsed)
-        ? parsed.slice(-CARD_EDITOR_DRAFT_LIMIT).filter((draft) =>
-            draft && typeof draft === 'object' && Array.isArray(draft.books)
-          )
+        ? parsed.filter((draft) => draft && typeof draft === 'object' && Array.isArray(draft.books))
         : [];
-    } catch {
+      lastCardRecoverySerialized = raw;
+    } catch (error) {
       suspendedCardDrafts = [];
+      reportCardRecoveryError(error);
     }
     updateCardDraftNotice();
   }
 
   function stashCurrentCardDraft() {
-    const draft = captureCardEditorDraft();
-    if (!draft) return;
-    suspendedCardDrafts = suspendedCardDrafts.filter((item) =>
-      item.draftId !== draft.draftId &&
-      (!draft.cardId || item.cardId !== draft.cardId)
-    );
-    suspendedCardDrafts.push(draft);
-    if (suspendedCardDrafts.length > CARD_EDITOR_DRAFT_LIMIT) suspendedCardDrafts.shift();
-    persistSuspendedCardDrafts();
+    const draft = flushCardEditorRecovery();
+    if (draft === false) return false;
+    if (!draft) return true;
+    const next = suspendedCardDrafts.filter((item) =>
+      item.draftId !== draft.draftId && (!draft.cardId || item.cardId !== draft.cardId));
+    next.push(draft);
+    try { writeCardRecoveryList(next); }
+    catch (error) { reportCardRecoveryError(error); return false; }
+    suspendedCardDrafts = next;
+    updateCardDraftNotice();
+    return true;
   }
+
 
   function restoreCardEditorDraft(draft) {
     if (!draft) return false;
+    if (!editorDataWithinLimits(draft.books, draft.layoutRules)) {
+      if (!suspendedCardDrafts.some((existing) => existing.draftId === draft.draftId)) suspendedCardDrafts.push(draft);
+      persistSuspendedCardDrafts();
+      return false;
+    }
+    clearCardRecoveryTimers();
+    cancelEditorBackgroundWork();
+    cardEditorBaselineSignature = null;
     currentCardDraftId = draft.draftId || `new:${makeCardId()}`;
     editingCardId = draft.cardId || null;
     editingCardBooks = (draft.books || []).map(sanitizeCardBook).filter(Boolean);
-    cardName.value = String(draft.name || '').slice(0, 80);
+    cardName.value = String(draft.name || '');
     cardConflictDefault.value = ['ask', 'skip', 'move', 'reopen'].includes(draft.conflictDefault)
       ? draft.conflictDefault
       : 'ask';
     editingConflictDefault = cardConflictDefault.value;
-    editingCardLayoutRules = sanitizeCardLayoutRules(draft.layoutRules, editingCardBooks.length);
+    editingCardLayoutRules = cloneData(draft.layoutRules || []);
+    normalizeEditingCardLayoutRules();
     renderCardLayoutRules();
-    cardLinks.value = String(draft.links || '').slice(0, 2000);
-    cardBookSearch.value = String(draft.bookName || '').slice(0, 160);
+    cardLinks.value = String(draft.links || '');
+    cardBookSearch.value = String(draft.bookName || '');
     cardEditorTitle.textContent = String(
       draft.title || (editingCardId ? 'עריכת כרטיס' : 'כרטיס חדש')
     );
@@ -3974,11 +4727,21 @@
     renderEditorBooks();
     if (!cardEditor.open) cardEditor.showModal();
     establishCardEditorBaseline({ dirty: true });
+    flushCardEditorRecovery();
     setTimeout(() => cardName.focus(), 0);
     return true;
   }
 
   function openCardEditor(card = null, initialBooks = []) {
+    if (!editorDataWithinLimits(card?.books || initialBooks, card?.layoutRules)) return false;
+    if (suspendedCardDrafts.filter((draft) => !card?.id || draft.cardId !== card.id).length >= CARD_EDITOR_DRAFT_LIMIT) {
+      setCardStatus(`אפשר לשמור עד ${CARD_EDITOR_DRAFT_LIMIT} טיוטות. יש לשמור או לסגור טיוטה קיימת לפני פתיחת כרטיס נוסף.`, true);
+      return false;
+    }
+    flushCardEditorRecovery();
+    clearCardRecoveryTimers();
+    cancelEditorBackgroundWork();
+    cardEditorBaselineSignature = null;
     editingCardId = card?.id || null;
     currentCardDraftId = editingCardId ? `card:${editingCardId}` : `new:${makeCardId()}`;
     editingCardBooks = (card?.books || initialBooks).map(sanitizeCardBook).filter(Boolean);
@@ -3989,7 +4752,6 @@
     editingConflictDefault = card?.conflictDefault || 'ask';
     cardConflictDefault.value = editingConflictDefault;
     editingCardLayoutRules = sanitizeCardLayoutRules(card?.layoutRules, editingCardBooks.length);
-    renderCardLayoutRules();
     advancedCardOptions.classList.add('hidden');
     advancedCardOptionsButton.setAttribute('aria-expanded', 'false');
     deleteCardButton.classList.toggle('hidden', !card);
@@ -3999,16 +4761,17 @@
     renderEditorBooks();
 
     editorOpenBooks = [];
+    const generation = editorBackgroundGeneration;
     void getOpenBooks().then((books) => {
-      editorOpenBooks = books;
+      if (editorWorkIsCurrent(generation)) editorOpenBooks = books;
     }).catch(() => {});
 
     if (!cardEditor.open) cardEditor.showModal();
     cardEditorBaselineSignature = cardEditorDraftSignature();
-    unsavedChangesState = false;
     void setHostUnsavedChanges(false);
-    persistCardEditorRecovery();
+    flushCardEditorRecovery();
     setTimeout(() => cardName.focus(), 0);
+    return true;
   }
 
   function normalizeToolbarCardQuery(value) {
@@ -4089,6 +4852,10 @@
       return false;
     }
 
+    if (editingCardBooks.length >= CARD_MAX_BOOKS) {
+      setCardStatus(`אפשר להוסיף עד ${CARD_MAX_BOOKS} ספרים לכרטיס.`, true);
+      return false;
+    }
     editingCardBooks.push(normalized);
     renderEditorBooks();
     persistCardEditorRecovery();
@@ -4218,7 +4985,7 @@
     }
 
     if (cardEditor.open) {
-      stashCurrentCardDraft();
+      if (!stashCurrentCardDraft()) return;
       cardEditor.close();
     }
 
@@ -4233,8 +5000,7 @@
 
       const [draft] = suspendedCardDrafts.splice(selectedIndex, 1);
       persistSuspendedCardDrafts();
-      restoreCardEditorDraft(draft);
-      addToolbarBookToEditor(book);
+      if (restoreCardEditorDraft(draft)) addToolbarBookToEditor(book);
       return;
     }
 
@@ -4244,16 +5010,15 @@
       return;
     }
 
-    openCardEditor(card);
-    addToolbarBookToEditor(book);
+    if (openCardEditor(card)) addToolbarBookToEditor(book);
   }
 
   function createCardFromToolbar(book) {
     if (cardEditor.open) {
-      stashCurrentCardDraft();
+      if (!stashCurrentCardDraft()) return;
       cardEditor.close();
     }
-    openCardEditor(null, [book]);
+    if (!openCardEditor(null, [book])) return;
     setCardStatus(
       `„${book.title}” נוסף לכרטיס החדש במיקום ${toolbarBookLocationText(book)}.`
     );
@@ -4310,12 +5075,19 @@
 
 
   function closeCardEditor({ restoreSuspended = true } = {}) {
+    flushCardEditorRecovery();
+    cancelEditorBackgroundWork();
     if (cardEditor.open) cardEditor.close();
     cardEditorBaselineSignature = null;
     void setHostUnsavedChanges(false);
+    suspendedCardDrafts = suspendedCardDrafts.filter((draft) => draft.draftId !== currentCardDraftId);
     editingCardId = null;
     currentCardDraftId = null;
     editingCardBooks = [];
+    editorBookRows.clear();
+    editorLayoutRows.clear();
+    cardBooks.replaceChildren();
+    cardLayoutRules.replaceChildren();
     editorOpenBooks = [];
     cardSearchSequence += 1;
     hideCardSuggestions();
@@ -4477,6 +5249,7 @@
   }
 
   async function addEditorLinks() {
+    const generation = editorBackgroundGeneration;
     const lines = cardLinks.value
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -4484,6 +5257,10 @@
 
     if (!lines.length) {
       setCardStatus('יש להדביק לפחות קישור אחד.', true);
+      return;
+    }
+    if (lines.length > CARD_MAX_BOOKS) {
+      setCardStatus(`אפשר להוסיף עד ${CARD_MAX_BOOKS} קישורים בפעולה אחת. הקישורים נשארו בתיבה.`, true);
       return;
     }
 
@@ -4495,6 +5272,7 @@
     try {
       const parsedBooks = [];
       for (const line of lines) {
+        if (!editorWorkIsCurrent(generation) || !cardEditor.open) return;
         let url;
         try {
           url = new URL(line);
@@ -4522,6 +5300,8 @@
           ) || {};
         } catch {}
 
+        if (!editorWorkIsCurrent(generation) || !cardEditor.open) return;
+
         const book = sanitizeCardBook({
           ...metadata,
           id,
@@ -4545,30 +5325,14 @@
         parsedBooks.push(book);
       }
 
-      let added = 0;
-      for (const book of parsedBooks) {
-        const existing = editingCardBooks.find((candidate) => sameCardBook(candidate, book));
-        if (!existing) {
-          editingCardBooks.push(book);
-          added += 1;
-          continue;
-        }
-        for (const position of book.positions) {
-          if (!existing.positions.some((candidate) =>
-            editorNormalizeIndex(existing, candidate.index) ===
-            editorNormalizeIndex(book, position.index)
-          )) {
-            existing.positions.push({ ...position });
-            added += 1;
-          }
-        }
-      }
+      if (!editorWorkIsCurrent(generation) || !cardEditor.open) return;
+      const added = appendEditorBooksWithinLimits(parsedBooks);
 
       cardLinks.value = '';
       renderEditorBooks();
       setCardStatus(`נוספו ${added} קישורים.`);
     } catch (error) {
-      setCardStatus(error?.message || 'הוספת הקישורים נכשלה.', true);
+      if (editorWorkIsCurrent(generation)) setCardStatus(error?.message || 'הוספת הקישורים נכשלה.', true);
     } finally {
       cardEditorForm.removeAttribute('aria-busy');
       setEditorButtonBusy(button, false);
@@ -4585,7 +5349,7 @@
     addCardButton.setAttribute('aria-expanded', 'false');
     try {
       const books = await getOpenBooks();
-      openCardEditor(null, books);
+      if (!openCardEditor(null, books)) return;
       cardEditorStatus.textContent = books.length ? `${books.length} ספרים פתוחים נוספו.` : 'לא נמצאו ספרים פתוחים.';
     } catch (error) {
       cardsStatus.textContent = 'לא ניתן לקרוא את הספרים הפתוחים.';
@@ -5096,9 +5860,10 @@
   }
 
   async function updateCardPositions(card) {
-    const previous = cloneData(cards);
+    let previous = null;
     try {
       const openBooks = await getOpenBooks();
+      previous = cloneData(cards);
       let updated = 0;
       card.books = card.books.map((book) => {
         const current = openBooks.find((candidate) => sameCardBook(book, candidate));
@@ -5117,7 +5882,7 @@
         ? `עודכנו ${updated} מיקומים בכרטיס „${card.name}”.`
         : 'לא נמצאו ספרים תואמים בין הספרים הפתוחים.';
     } catch (error) {
-      cards = previous;
+      if (previous && error?.rollbackAllowed !== false) cards = previous;
       renderCards();
       cardsStatus.textContent = 'עדכון המיקומים נכשל.';
       console.error('[home-page] Card position update failed', error);
@@ -5125,7 +5890,7 @@
   }
 
   async function repairCardBooks(card) {
-    const previous = cloneData(cards);
+    let previous = null;
     try {
       const resolved = await resolveCardBooksCanonical(card.books);
       let changed = 0;
@@ -5136,6 +5901,7 @@
         cardsStatus.textContent = 'כל מזהי הספרים כבר מעודכנים.';
         return;
       }
+      previous = cloneData(cards);
       card.books = resolved;
       card.updatedAt = new Date().toISOString();
       await saveCards();
@@ -5143,7 +5909,7 @@
       cardsStatus.textContent = `עודכנו בבטחה ${changed} זהויות ספרים בכרטיס „${card.name}”.`;
       logCardEvent('info', 'repair.saved', { cardId: card.id, changed });
     } catch (error) {
-      cards = previous;
+      if (previous && error?.rollbackAllowed !== false) cards = previous;
       renderCards();
       const details = hostErrorDetails(error);
       cardsStatus.textContent = `תיקון זהויות הספרים נכשל (${details.code}); הנתונים המקוריים נשמרו.`;
@@ -5232,7 +5998,7 @@
       cardsStatus.textContent = `הכרטיס „${card.name}” נמחק.`;
       if (cardEditor.open) closeCardEditor();
     } catch (error) {
-      cards = previous;
+      if (error?.rollbackAllowed !== false) cards = previous;
       renderCards();
       cardsStatus.textContent = 'מחיקת הכרטיס נכשלה.';
       console.error('[home-page] Card deletion failed', error);
@@ -5241,6 +6007,8 @@
 
   async function searchBooksForCard(query) {
     const sequence = ++cardSearchSequence;
+    const generation = editorBackgroundGeneration;
+    const isCurrent = () => sequence === cardSearchSequence && editorWorkIsCurrent(generation) && cardEditor.open;
     const normalized = String(query || '').trim();
 
     if (normalized.length < MIN_QUERY_LENGTH) {
@@ -5248,15 +6016,15 @@
       return [];
     }
 
+    if (!isCurrent()) return [];
     try {
       const data = await callHostWithRetry('library.findBooks', {
         query: normalized,
         limit: 10
-      });
-      const found = await Promise.all(
-        normalizeBooks(data).map(enrichBookMetadata)
-      );
-      if (sequence !== cardSearchSequence) return [];
+      }, { isCurrent });
+      if (!isCurrent()) return [];
+      const found = await enrichVisibleBooks(normalizeBooks(data), isCurrent, ['type', 'categoryPath']);
+      if (!isCurrent()) return [];
 
       cardSuggestionMatches = found
         .map((book) => sanitizeCardBook(book))
@@ -5269,7 +6037,7 @@
       renderCardSuggestions();
       return cardSuggestionMatches;
     } catch (error) {
-      if (sequence !== cardSearchSequence) return [];
+      if (!isCurrent()) return [];
       hideCardSuggestions();
       setCardStatus('חיפוש הספרים נכשל.', true);
       console.error('[home-page] Card book search failed', error);
@@ -5784,7 +6552,7 @@
       if (skippedInvalid) details.push(`${skippedInvalid} דולגו כלא תקינים`);
       cardsStatus.textContent = `${details.join('; ')}.`;
     } catch (error) {
-      cards = previous;
+      if (error?.rollbackAllowed !== false) cards = previous;
       renderCards();
       cardsStatus.textContent = 'ייבוא הכרטיסים משערי תורה נכשל ולא בוצעו שינויים.';
       console.warn('[home-page] Study Links card import failed', error);
@@ -5872,6 +6640,17 @@
     })).filter((plugin) => plugin.name);
   }
 
+  function cacheCatalogForInstalled(catalog, installed) {
+    const result = compactPluginCatalog(catalog);
+    const indexes = catalogPluginIndexes(result);
+    for (const plugin of installed) {
+      if (!findCatalogPlugin(plugin, indexes)) result.push({
+        pluginId: String(plugin.pluginId || ''), name: String(plugin.name || ''), image: null
+      });
+    }
+    return result;
+  }
+
   function pluginCatalogVisualCandidates(catalogPlugin) {
     if (!catalogPlugin || typeof catalogPlugin !== 'object') return [];
 
@@ -5883,13 +6662,29 @@
     return url ? [withPluginIconRefresh(url)] : [];
   }
 
+  function pluginImageWorkActive() {
+    return pluginImagesAllowed && runtimeBackgroundActive();
+  }
+
+  function trimPluginImageCache() {
+    for (const [key, entry] of pluginImageLoads) {
+      if (pluginImageLoads.size <= PLUGIN_IMAGE_CACHE_LIMIT) break;
+      if (!entry.pending) pluginImageLoads.delete(key);
+    }
+  }
+
   function pumpPluginImageQueue() {
-    while (pluginImageActiveLoads < PLUGIN_IMAGE_MAX_CONCURRENT && pluginImageQueue.length) {
-      const task = pluginImageQueue.shift();
+    while (pluginImageWorkActive() && pluginImageActiveLoads < PLUGIN_IMAGE_MAX_CONCURRENT && pluginImageQueue.length) {
+      const entry = pluginImageQueue.shift();
+      if (entry.generation !== pluginImageGeneration || !entry.consumers.some((current) => current())) {
+        entry.reject(new Error('Plugin image request was superseded'));
+        continue;
+      }
       pluginImageActiveLoads += 1;
-      task().finally(() => {
+      void probePluginImage(entry.url).then(entry.resolve, entry.reject).finally(() => {
         pluginImageActiveLoads = Math.max(0, pluginImageActiveLoads - 1);
         pumpPluginImageQueue();
+        scheduleVisiblePluginImages();
       });
     }
   }
@@ -5900,145 +6695,219 @@
       probe.alt = '';
       probe.decoding = 'async';
       try { probe.fetchPriority = 'high'; } catch {}
-
       let settled = false;
       const finish = (callback, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        pluginImageAborters.delete(abort);
         probe.onload = null;
         probe.onerror = null;
         callback(value);
       };
-
-      const timer = setTimeout(() => {
-        // A WebView image request can occasionally remain pending forever.
-        // Rejecting here releases the shared queue so later plugin images are
-        // still attempted instead of leaving the rest of the row blank.
+      const abort = () => {
+        finish(reject, new Error('Plugin image request paused'));
         try { probe.src = ''; } catch {}
-        finish(reject, new Error(`Plugin image timed out: ${url}`));
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error('Plugin image request timed out'));
+        try { probe.src = ''; } catch {}
       }, PLUGIN_IMAGE_LOAD_TIMEOUT_MS);
-
+      pluginImageAborters.add(abort);
       probe.onload = async () => {
-        // WebView2 may report onload before it has decoded/painted the bitmap.
-        // Waiting for decode here prevents the odd case where the real icon
-        // becomes visible only after hover forces a repaint.
-        try {
-          if (typeof probe.decode === 'function') await probe.decode();
-        } catch {
-          // onload already proved that the image bytes are usable.
-        }
+        // Preserve the WebView2 decode/paint workaround until tested there.
+        try { if (typeof probe.decode === 'function') await probe.decode(); } catch {}
         finish(resolve, url);
       };
-      probe.onerror = () => finish(reject, new Error(`Plugin image failed: ${url}`));
+      probe.onerror = () => finish(reject, new Error('Plugin image request failed'));
       probe.src = url;
     });
   }
 
-  function sharedPluginImageLoad(url, { retryFresh = true } = {}) {
+  function sharedPluginImageLoad(url, { isCurrent = () => pluginImageWorkActive() } = {}) {
     const stableUrl = String(url || '').trim();
-    if (!stableUrl) return Promise.reject(new Error('Missing plugin image URL'));
-
-    // One promise per stable image URL. This is especially important for
-    // /logo.webp, which may be shared by many plugins without their own image.
+    if (!stableUrl || !pluginImageWorkActive() || !isCurrent()) return Promise.reject(new Error('Plugin image is not needed'));
     const existing = pluginImageLoads.get(stableUrl);
-    if (existing) return existing;
-
-    const promise = new Promise((resolve, reject) => {
-      pluginImageQueue.push(async () => {
-        try {
-          resolve(await probePluginImage(stableUrl));
-        } catch (firstError) {
-          if (!retryFresh) {
-            reject(firstError);
-            return;
-          }
-          const refreshedUrl = withPluginIconRefresh(stableUrl);
-          if (!refreshedUrl || refreshedUrl === stableUrl) {
-            reject(firstError);
-            return;
-          }
-          try {
-            resolve(await probePluginImage(refreshedUrl));
-          } catch (retryError) {
-            reject(retryError);
-          }
-        }
-      });
-      pumpPluginImageQueue();
+    if (existing && (existing.pending || Date.now() < existing.expiresAt)) {
+      if (existing.pending) existing.consumers.push(isCurrent);
+      pluginImageLoads.delete(stableUrl);
+      pluginImageLoads.set(stableUrl, existing);
+      return existing.promise;
+    }
+    if (existing) pluginImageLoads.delete(stableUrl);
+    if (pluginImageQueue.length >= PLUGIN_IMAGE_QUEUE_LIMIT) return Promise.reject(new Error('Plugin image queue is full'));
+    const entry = { url: stableUrl, generation: pluginImageGeneration, pending: true, consumers: [isCurrent], expiresAt: 0 };
+    entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
+    pluginImageLoads.set(stableUrl, entry);
+    pluginImageQueue.push(entry);
+    void entry.promise.then(() => {
+      entry.pending = false;
+      entry.consumers.length = 0;
+      entry.expiresAt = Date.now() + PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
+      trimPluginImageCache();
+    }, () => {
+      if (pluginImageLoads.get(stableUrl) === entry) pluginImageLoads.delete(stableUrl);
+      entry.consumers.length = 0;
     });
-
-    // Successful loads stay cached for the lifetime of this WebView. Failed
-    // loads are removed so a later catalogue refresh/network recovery can retry.
-    pluginImageLoads.set(stableUrl, promise);
-    promise.catch(() => {
-      if (pluginImageLoads.get(stableUrl) === promise) pluginImageLoads.delete(stableUrl);
-    });
-    return promise;
+    trimPluginImageCache();
+    pumpPluginImageQueue();
+    return entry.promise;
   }
 
-  function loadRemotePluginImage(container, url, priority, source, { retryFresh = true } = {}) {
-    if (!url) return;
-    const requestToken = `${source}:${url}`;
-    container.dataset.pendingIconRequest = requestToken;
+  let pluginImageScanScheduled = false;
+  let pluginImageRetryTimer = null;
+  function scheduleVisiblePluginImages() {
+    if (!pluginImageWorkActive() || pluginImageScanScheduled) return;
+    pluginImageScanScheduled = true;
+    queueMicrotask(() => {
+      pluginImageScanScheduled = false;
+      if (!pluginImageWorkActive()) return;
+      for (const container of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
+        if (pluginImageQueue.length >= PLUGIN_IMAGE_QUEUE_LIMIT) break;
+        if (pluginIconObserver && container.dataset.iconVisible !== 'true') continue;
+        const request = container._bookHomeImageRequest;
+        if (request?.retryAfter > Date.now() && pluginImageRetryTimer === null) {
+          pluginImageRetryTimer = setTimeout(() => {
+            pluginImageRetryTimer = null;
+            scheduleVisiblePluginImages();
+          }, Math.max(1, request.retryAfter - Date.now()));
+        }
+        startRemotePluginImage(container);
+      }
+    });
+  }
 
-    void sharedPluginImageLoad(url, { retryFresh }).then((resolvedUrl) => {
-      if (!container.isConnected || container.dataset.pendingIconRequest !== requestToken) return;
-      const currentPriority = Number(container.dataset.iconPriority || 0);
-      if (currentPriority > priority) return;
-
+  function startRemotePluginImage(container) {
+    const request = container._bookHomeImageRequest;
+    if (!request || request.inFlight || !container.isConnected || !pluginImageWorkActive() || Date.now() < (request.retryAfter || 0)) return;
+    request.inFlight = true;
+    const current = () => container.isConnected && container._bookHomeImageRequest === request && pluginImageWorkActive();
+    void sharedPluginImageLoad(request.url, { isCurrent: current }).then((resolvedUrl) => {
+      if (!current()) return;
+      if (Number(container.dataset.iconPriority || 0) > request.priority) {
+        container._bookHomeImageRequest = null;
+        pluginIconObserver?.unobserve(container);
+        return;
+      }
       const image = document.createElement('img');
       image.alt = '';
-      // The URL has already been loaded and decoded by probePluginImage().
-      // Prefer synchronous decode for this tiny cached icon so WebView paints
-      // it immediately instead of postponing the bitmap until pointer activity.
       image.decoding = 'sync';
       image.loading = 'eager';
       try { image.fetchPriority = 'high'; } catch {}
       image.className = 'plugin-loaded-image';
       image.src = resolvedUrl;
       container.replaceChildren(image);
-      container.dataset.iconPriority = String(priority);
-      container.dataset.iconSource = source;
-
-      // Explicitly schedule a paint after replacing the native fallback.
-      // This is intentionally not tied to hover/focus.
+      container.dataset.iconPriority = String(request.priority);
+      container.dataset.iconSource = request.source;
+      container.dataset.loadedIconUrl = request.url;
+      container._bookHomeImageRequest = null;
+      pluginIconObserver?.unobserve(container);
       requestAnimationFrame(() => {
-        if (container.isConnected && container.dataset.pendingIconRequest === requestToken) {
-          void container.getBoundingClientRect();
-        }
+        if (container.isConnected && container.dataset.pendingIconRequest === request.token) void container.getBoundingClientRect();
       });
     }).catch(() => {
-      // Keep the already-painted Tools/native fallback. A failed shared load is
-      // deliberately not allowed to blank the shortcut.
+      // Keep native/cached fallback. A temporary failure has a short retry
+      // cooldown, rather than a permanent negative image cache or retry loop.
+      if (container._bookHomeImageRequest === request) request.retryAfter = pluginImageWorkActive() ? Date.now() + 30000 : 0;
+    }).finally(() => {
+      request.inFlight = false;
+      scheduleVisiblePluginImages();
     });
   }
 
-  async function fetchPluginCatalog() {
-    const stream = window.Otzaria.call('network.fetchStream', {
-      url: withPluginIconRefresh(PLUGIN_CATALOG_URL)
-    });
-    if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
-      throw new Error('network.fetchStream did not return a stream');
+  function loadRemotePluginImage(container, url, priority, source) {
+    if (!url || container.dataset.loadedIconUrl === url) return;
+    const token = `${source}:${url}`;
+    container.dataset.pendingIconRequest = token;
+    container._bookHomeImageRequest = { url, priority, source, token, inFlight: false };
+    if (typeof IntersectionObserver === 'function') {
+      if (!pluginIconObserver) pluginIconObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          const container = entry.target;
+          if (!container.isConnected) { pluginIconObserver.unobserve(container); continue; }
+          container.dataset.iconVisible = String(entry.isIntersecting);
+        }
+        scheduleVisiblePluginImages();
+      }, { rootMargin: '128px' });
+      pluginIconObserver.observe(container);
+    } else {
+      // Older engines still use the same bounded queue and immediate fallback.
+      queueMicrotask(scheduleVisiblePluginImages);
     }
-    let responseReceived = false;
-    let ok = false;
-    let body = '';
-    for await (const chunk of stream) {
-      if (chunk?.type === 'response') {
-        responseReceived = true;
-        ok = chunk.ok === true || (Number(chunk.status) >= 200 && Number(chunk.status) < 300);
-      } else if (chunk?.type === 'data') {
-        body += String(chunk.body || '');
-        if (body.length > PLUGIN_CATALOG_MAX_BYTES) {
-          throw new Error('Plugin catalog response is too large');
+  }
+
+  function stopPluginImageWork() {
+    pluginImageGeneration += 1;
+    if (pluginImageRetryTimer !== null) clearTimeout(pluginImageRetryTimer);
+    pluginImageRetryTimer = null;
+    const queued = pluginImageQueue.splice(0);
+    queued.forEach((entry) => entry.reject(new Error('Plugin image request paused')));
+    for (const abort of [...pluginImageAborters]) abort();
+    const iterator = activePluginCatalogIterator;
+    activePluginCatalogIterator = null;
+    if (typeof iterator?.return === 'function') {
+      try { void Promise.resolve(iterator.return()).catch(() => {}); } catch {}
+    }
+  }
+
+  function resumePluginImageWork() {
+    if (!pluginImageWorkActive()) return;
+    pumpPluginImageQueue();
+    scheduleVisiblePluginImages();
+  }
+
+  function fetchPluginCatalog() {
+    if (!pluginImageWorkActive()) return Promise.reject(new Error('Plugin catalog is paused'));
+    if (pluginCatalogRequest && pluginCatalogRequestGeneration === pluginImageGeneration) return pluginCatalogRequest;
+    if (Date.now() < pluginCatalogRetryAfter) return Promise.reject(new Error('Plugin catalog retry is cooling down'));
+    const generation = pluginImageGeneration;
+    const request = (async () => {
+      const stream = window.Otzaria.call('network.fetchStream', { url: PLUGIN_CATALOG_URL });
+      if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') throw new Error('network.fetchStream did not return a stream');
+      const iterator = stream[Symbol.asyncIterator]();
+      activePluginCatalogIterator = iterator;
+      let responseReceived = false;
+      let ok = false;
+      let body = '';
+      let done = false;
+      try {
+        while (generation === pluginImageGeneration && pluginImageWorkActive()) {
+          const step = await iterator.next();
+          if (generation !== pluginImageGeneration || !pluginImageWorkActive()) throw new Error('Plugin catalog was paused');
+          if (step.done) { done = true; break; }
+          const chunk = step.value;
+          if (chunk?.type === 'response') {
+            responseReceived = true;
+            ok = chunk.ok === true || (Number(chunk.status) >= 200 && Number(chunk.status) < 300);
+          } else if (chunk?.type === 'data') {
+            body += String(chunk.body || '');
+            if (body.length > PLUGIN_CATALOG_MAX_BYTES) throw new Error('Plugin catalog response is too large');
+          }
+        }
+        if (generation !== pluginImageGeneration || !done) throw new Error('Plugin catalog was paused');
+        if (!responseReceived || !ok) throw new Error('Plugin catalog request failed');
+        const parsed = JSON.parse(body);
+        if (!Array.isArray(parsed)) throw new Error('Plugin catalog response is invalid');
+        pluginCatalogRetryAfter = 0;
+        return parsed;
+      } finally {
+        if (activePluginCatalogIterator === iterator) {
+          activePluginCatalogIterator = null;
+          if (!done && typeof iterator.return === 'function') void Promise.resolve(iterator.return()).catch(() => {});
         }
       }
-    }
-    if (!responseReceived || !ok) throw new Error('Plugin catalog request failed');
-    const parsed = JSON.parse(body);
-    if (!Array.isArray(parsed)) throw new Error('Plugin catalog response is invalid');
-    return parsed;
+    })().catch((error) => {
+      // Failed network/host lookups are distinct from successful image:null
+      // records. Keep usable catalog data and suppress focus/resume retry storms.
+      if (generation === pluginImageGeneration && pluginImageWorkActive()) {
+        pluginCatalogRetryAfter = Date.now() + PLUGIN_CATALOG_FAILURE_RETRY_MS;
+      }
+      throw error;
+    });
+    pluginCatalogRequest = request;
+    pluginCatalogRequestGeneration = generation;
+    void request.finally(() => { if (pluginCatalogRequest === request) pluginCatalogRequest = null; }).catch(() => {});
+    return request;
   }
 
   async function readCachedPluginCatalog() {
@@ -6086,13 +6955,11 @@
     }
   }
 
-  function pluginHasCachedStoreImage(plugin, indexes) {
-    const catalogPlugin = findCatalogPlugin(plugin, indexes);
-    if (!catalogPlugin) return false;
-    const declaredImage = String(catalogPlugin?.image || '').trim();
-    return Boolean(declaredImage && absolutePluginImage(declaredImage));
+  function pluginHasCachedCatalogRecord(plugin, indexes) {
+    // Known image:null, invalid image URLs and confirmed store absence all
+    // represent completed lookups. The catalog TTL governs their next check.
+    return Boolean(findCatalogPlugin(plugin, indexes));
   }
-
 
   function applyStoreVisual(container, catalogPlugin, { fresh = false } = {}) {
     // A plugin absent from the Store catalogue still receives the Store's
@@ -6109,7 +6976,7 @@
     // After the fresh Store catalogue arrives we intentionally request the same
     // image with this session's refresh token. This bypasses stale image bytes
     // while keeping the cached image visible until the current one has loaded.
-    const requestedUrl = fresh ? withPluginIconRefresh(imageUrl) : imageUrl;
+    const requestedUrl = fresh && declaredImage ? withPluginIconRefresh(imageUrl) : imageUrl;
     loadRemotePluginImage(
       container,
       requestedUrl,
@@ -6174,7 +7041,28 @@
 
 
 
-  async function syncInstalledPluginShortcutsIncrementally({ allowNetwork = true } = {}) {
+  function syncInstalledPluginShortcutsIncrementally({ allowNetwork = true } = {}) {
+    if (!runtimeBackgroundActive()) return Promise.resolve();
+    if (!pluginShortcutsInitializedThisInstance) return initializeInstalledPluginShortcutsOnce({ allowNetwork });
+    if (pluginInstalledSyncPromise) {
+      pluginInstalledSyncPending = { allowNetwork };
+      return pluginInstalledSyncPromise;
+    }
+    const request = performInstalledPluginSync({ allowNetwork });
+    pluginInstalledSyncPromise = request;
+    void request.finally(() => {
+      if (pluginInstalledSyncPromise !== request) return;
+      pluginInstalledSyncPromise = null;
+      const pending = pluginInstalledSyncPending;
+      pluginInstalledSyncPending = null;
+      if (pending && runtimeBackgroundActive()) void syncInstalledPluginShortcutsIncrementally(pending);
+    }).catch(() => {});
+    return request;
+  }
+
+  async function performInstalledPluginSync({ allowNetwork = true } = {}) {
+    const generation = runtimeGeneration;
+    const current = () => generation === runtimeGeneration && runtimeBackgroundActive();
     // Refresh only the installed-plugin list. Existing shortcut/icon DOM nodes are
     // preserved byte-for-byte, so focusing/resuming the home page cannot make
     // already-painted images blink.
@@ -6186,6 +7074,7 @@
       return;
     }
 
+    if (!current()) return;
     const allInstalledPlugins = Array.isArray(unwrapHostResponse(installedResponse))
       ? unwrapHostResponse(installedResponse) : [];
 
@@ -6230,15 +7119,18 @@
 
     // Remove only plugins that actually disappeared/turned hidden/disabled.
     for (const [key, button] of existingByKey) {
-      if (!liveKeys.has(key)) button.remove();
+      if (!liveKeys.has(key)) {
+        const icon = button.querySelector('.plugin-shortcut-icon');
+        if (icon) pluginIconObserver?.unobserve(icon);
+        button.remove();
+      }
     }
 
-    if (!added.length) {
-      pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
-      return;
-    }
-
-    const cachedCatalog = compactPluginCatalog(await readCachedPluginCatalog());
+    const [cached, lastFullRefresh] = await Promise.all([
+      readCachedPluginCatalog(), readPluginIconLastFullRefresh()
+    ]);
+    const cachedCatalog = compactPluginCatalog(cached);
+    if (!current()) return;
     const cachedIndexes = catalogPluginIndexes(cachedCatalog);
 
     // Append only newly-installed plugins. Existing icon nodes are never touched.
@@ -6247,28 +7139,31 @@
       fragment.append(createPluginShortcut(plugin, findCatalogPlugin(plugin, cachedIndexes)));
     }
     pluginShortcuts.append(fragment);
-    pluginsStatus.textContent = '';
+    pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
 
     if (!allowNetwork || pluginSuspended) return;
 
-    // Only new plugins without a real cached Store image may trigger a catalogue
+    // Only new plugins without a known cached catalog record may trigger a catalogue
     // lookup. Existing plugin images remain completely untouched.
     const missingPluginKeys = new Set();
     for (const plugin of added) {
-      if (pluginHasCachedStoreImage(plugin, cachedIndexes)) continue;
+      if (pluginHasCachedCatalogRecord(plugin, cachedIndexes)) continue;
       const id = String(plugin?.pluginId || '').trim();
       const name = String(plugin?.name || '').trim();
       missingPluginKeys.add(id ? `id:${id}` : `name:${name}`);
     }
-    if (!missingPluginKeys.size) return;
+    const fullRefreshDue = !lastFullRefresh || Date.now() - lastFullRefresh >= PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
+    if (!fullRefreshDue && !missingPluginKeys.size) return;
 
     try {
-      const freshCatalog = compactPluginCatalog(await fetchPluginCatalog());
-      updateInstalledPluginShortcutVisuals(added, freshCatalog, {
-        fresh: true,
-        onlyPluginKeys: missingPluginKeys
+      const freshCatalog = cacheCatalogForInstalled(await fetchPluginCatalog(), installed);
+      if (!current() || !pluginImagesAllowed) return;
+      updateInstalledPluginShortcutVisuals(fullRefreshDue ? installed : added, freshCatalog, {
+        fresh: fullRefreshDue,
+        onlyPluginKeys: fullRefreshDue ? null : missingPluginKeys
       });
       void writeCachedPluginCatalog(freshCatalog);
+      if (fullRefreshDue) void writePluginIconLastFullRefresh(Date.now());
     } catch (error) {
       console.warn('[home-page] New plugin icon lookup failed; existing icons stay untouched', error);
     }
@@ -6299,35 +7194,53 @@
   }
 
 
+  function updatePluginImagePermission(allowed) {
+    const next = allowed === true;
+    // Revocation/regrant should not inherit an earlier authorization failure.
+    // Ordinary hidden/resume transitions deliberately retain the retry cooldown.
+    if (pluginImagesAllowed !== next) pluginCatalogRetryAfter = 0;
+    pluginImagesAllowed = next;
+    if (next) resumePluginImageWork();
+    else stopPluginImageWork();
+  }
+
   async function syncGrantedPermissions(payloadPermissions = null) {
     if (Array.isArray(payloadPermissions)) {
+      permissionsRevision += 1;
       grantedPermissions = new Set(payloadPermissions.map(String));
+    } else {
+      const revision = permissionsRevision;
+      try {
+        const data = unwrapHostResponse(await window.Otzaria.call('app.getGrantedPermissions', {}));
+        if (revision === permissionsRevision && Array.isArray(data?.permissions)) grantedPermissions = new Set(data.permissions.map(String));
+      } catch (error) {
+        console.warn('[home-page] Could not refresh granted permissions', error);
+      }
     }
-    try {
-      const response = await window.Otzaria.call('app.getGrantedPermissions', {});
-      const data = unwrapHostResponse(response);
-      if (Array.isArray(data?.permissions)) grantedPermissions = new Set(data.permissions.map(String));
-    } catch (error) {
-      console.warn('[home-page] Could not refresh granted permissions', error);
-    }
+    updatePluginImagePermission(grantedPermissions.has('network.access'));
     return grantedPermissions;
   }
 
-
   async function loadInstalledPluginShortcuts({ allowNetwork = true } = {}) {
+    if (!runtimeBackgroundActive()) return false;
+    const generation = runtimeGeneration;
     const sequence = ++pluginCatalogLoadSequence;
+    const current = () => generation === runtimeGeneration && sequence === pluginCatalogLoadSequence && runtimeBackgroundActive();
     pluginsStatus.textContent = 'טוען תוספים…';
     pluginShortcuts.replaceChildren();
 
     let installed = [];
     let cachedCatalog = [];
     let lastFullIconRefreshAt = 0;
+    const cachedCatalogRequest = readCachedPluginCatalog();
+    const cachedRefreshRequest = readPluginIconLastFullRefresh();
     try {
       const [installedResponse, cached, cachedRefreshAt] = await Promise.all([
         window.Otzaria.call('plugin.listInstalled', {}),
-        readCachedPluginCatalog(),
-        readPluginIconLastFullRefresh()
+        cachedCatalogRequest,
+        cachedRefreshRequest
       ]);
+      if (!current()) return false;
       lastFullIconRefreshAt = cachedRefreshAt;
       const installedData = unwrapHostResponse(installedResponse);
       const allInstalledPlugins = Array.isArray(installedData) ? installedData : [];
@@ -6348,26 +7261,29 @@
             plugin?.showInTools !== false;
         })
         .map((plugin) => ({ ...plugin, canLaunch: Boolean(String(plugin?.pluginId || '').trim()) }));
-            cachedCatalog = compactPluginCatalog(cached);
-      if (sequence !== pluginCatalogLoadSequence) return;
+      cachedCatalog = compactPluginCatalog(cached);
+      if (!current()) return false;
       // Keep the complete cached catalogue. Matching is done by stable ids when
       // available and otherwise by exact/normalised names. Pre-filtering by an
       // exact display name caused valid images to disappear after minor renames.
       renderInstalledPluginShortcuts(installed, cachedCatalog);
     } catch (error) {
-      if (sequence !== pluginCatalogLoadSequence) return;
+      if (!current()) return false;
       studyLinksInstalled = false;
       studyLinksPluginInfo = null;
       importStudyLinksButton.classList.add('hidden');
-      let fallbackCatalog = compactPluginCatalog(cachedCatalog);
-      if (!fallbackCatalog.length && allowNetwork && !pluginSuspended) {
+      let fallbackCatalog = compactPluginCatalog(await cachedCatalogRequest);
+      if (!current()) return false;
+      if (!fallbackCatalog.length && allowNetwork && pluginImagesAllowed) {
         try {
           fallbackCatalog = compactPluginCatalog(await fetchPluginCatalog());
+          if (!current()) return false;
           void writeCachedPluginCatalog(fallbackCatalog);
         } catch (catalogError) {
           console.warn('[home-page] Plugin display fallback failed', catalogError);
         }
       }
+      if (!current()) return false;
       installed = fallbackCatalog
         .filter((plugin) => plugin.name && plugin.name !== 'דף הבית')
         .map((plugin) => ({ name: plugin.name, pluginId: '', enabled: true, showInTools: true, canLaunch: false }));
@@ -6376,10 +7292,10 @@
         ? 'התוספים מוצגים; פתיחה תתאפשר בגרסה התומכת ב־API המתאים.'
         : 'רשימת התוספים אינה זמינה בגרסת אוצריא הנוכחית.';
       console.warn('[home-page] Installed plugin list is unavailable; using display fallback', error);
-      return;
+      return true;
     }
 
-    if (!allowNetwork || !installed.length || pluginSuspended) return;
+    if (!allowNetwork || !installed.length || !pluginImagesAllowed || !current()) return true;
 
     // Cached icons are deliberately sticky across app/plugin launches: if a
     // plugin already has a Store image in the local catalogue, use that stable
@@ -6388,7 +7304,7 @@
     const cachedIndexes = catalogPluginIndexes(cachedCatalog);
     const missingPluginKeys = new Set();
     for (const plugin of installed) {
-      if (pluginHasCachedStoreImage(plugin, cachedIndexes)) continue;
+      if (pluginHasCachedCatalogRecord(plugin, cachedIndexes)) continue;
       const id = String(plugin?.pluginId || '').trim();
       const name = String(plugin?.name || '').trim();
       missingPluginKeys.add(id ? `id:${id}` : `name:${name}`);
@@ -6406,15 +7322,14 @@
       || now - lastFullIconRefreshAt >= PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
 
     // Network is used only when something is missing, or once every 10 days for
-    // a full icon refresh. Missing plugins keep retrying on later loads until the
-    // Store actually provides an image for them.
-    if (!fullRefreshDue && !missingPluginKeys.size) return;
+    // a full icon refresh. A successful missing/no-image record is negative-cached until this TTL.
+    if (!fullRefreshDue && !missingPluginKeys.size) return true;
 
     void (async () => {
       try {
         const catalogResponse = await fetchPluginCatalog();
-        if (sequence !== pluginCatalogLoadSequence || pluginSuspended) return;
-        const freshCatalog = compactPluginCatalog(catalogResponse);
+        if (!current() || !pluginImagesAllowed) return;
+        const freshCatalog = cacheCatalogForInstalled(catalogResponse, installed);
 
         if (fullRefreshDue) {
           // Ten-day refresh: request current bytes for every Store image. The old
@@ -6425,7 +7340,7 @@
           // Normal startup: only plugins without a cached Store image are allowed
           // to download. Existing cached icons are left completely untouched.
           updateInstalledPluginShortcutVisuals(installed, freshCatalog, {
-            fresh: true,
+            fresh: false,
             onlyPluginKeys: missingPluginKeys
           });
         }
@@ -6437,6 +7352,7 @@
         console.warn('[home-page] Plugin catalog refresh failed; cached icons remain in use', error);
       }
     })();
+    return true;
   }
 
   function historyIdentity(book) {
@@ -6563,67 +7479,117 @@
     if (!closedHistoryPanel.contains(event.target)) resetClosedHistoryExpansion();
   }, true);
 
-  async function loadClosedHistory({ force = false, resetExpansion = false, stateResponse: existingStateResponse } = {}) {
-    const now = Date.now();
-    if (!force && now - lastClosedHistoryRefresh < 400) return;
-    lastClosedHistoryRefresh = now;
+  function runtimeBackgroundActive() {
+    return !runtimePaused && !pluginSuspended && document.visibilityState !== 'hidden';
+  }
+
+  function readCurrentReaderState() {
+    if (!runtimeBackgroundActive()) return Promise.reject(new Error('Reader state refresh is paused'));
+    if (readerStatePromise) {
+      if (readerStateRequestGeneration === runtimeGeneration) return readerStatePromise;
+      const generation = runtimeGeneration;
+      // Wait out the old non-cancellable RPC, then read a current snapshot.
+      // Never publish a pre-suspend response into a new activation.
+      return readerStatePromise.catch(() => null).then(() => {
+        if (generation !== runtimeGeneration || !runtimeBackgroundActive()) throw new Error('Reader state refresh is paused');
+        return readCurrentReaderState();
+      });
+    }
+    readerStateRequestGeneration = runtimeGeneration;
+    const request = Promise.resolve().then(() => window.Otzaria.call('reader.getCurrentState', {}));
+    readerStatePromise = request;
+    void request.finally(() => {
+      if (readerStatePromise === request) readerStatePromise = null;
+    }).catch(() => {});
+    return request;
+  }
+
+  function loadClosedHistory({ force = false, resetExpansion = false, stateResponse } = {}) {
+    if (!runtimeBackgroundActive()) return Promise.resolve();
+    if (resetExpansion) closedHistoryVisibleLimit = 10;
+    const options = { force, resetExpansion, stateResponse };
+    if (closedHistoryRefreshPromise) {
+      // Event storms share one active refresh and, at most, its latest follow-up.
+      closedHistoryRefreshPending = {
+        ...options,
+        resetExpansion: resetExpansion || closedHistoryRefreshPending?.resetExpansion === true,
+        stateResponse: stateResponse ?? closedHistoryRefreshPending?.stateResponse
+      };
+      return closedHistoryRefreshPromise;
+    }
+    if (!force && Date.now() - lastClosedHistoryRefresh < 400) return Promise.resolve();
+    const generation = runtimeGeneration;
+    const request = (async () => {
+      let next = options;
+      while (next && generation === runtimeGeneration && runtimeBackgroundActive()) {
+        closedHistoryRefreshPending = null;
+        await refreshClosedHistoryOnce(next, generation);
+        next = closedHistoryRefreshPending;
+      }
+    })();
+    closedHistoryRefreshPromise = request;
+    void request.finally(() => {
+      if (closedHistoryRefreshPromise !== request) return;
+      closedHistoryRefreshPromise = null;
+      const pending = closedHistoryRefreshPending;
+      closedHistoryRefreshPending = null;
+      if (pending && runtimeBackgroundActive()) void loadClosedHistory({ ...pending, force: true });
+    }).catch(() => {});
+    return request;
+  }
+
+  async function refreshClosedHistoryOnce({ resetExpansion = false, stateResponse: existingStateResponse }, generation) {
+    lastClosedHistoryRefresh = Date.now();
     const sequence = ++closedHistorySequence;
+    const current = () => sequence === closedHistorySequence && generation === runtimeGeneration && runtimeBackgroundActive();
     if (resetExpansion) closedHistoryVisibleLimit = 10;
     refreshClosedHistoryButton.disabled = true;
-    closedHistoryStatus.textContent = 'טוען היסטוריה…';
+    if (!closedHistoryBooks.length) closedHistoryStatus.textContent = 'טוען היסטוריה…';
     try {
       const [historyResponse, stateResponse] = await Promise.all([
         window.Otzaria.call('history.list', { limit: CLOSED_HISTORY_LIMIT }),
-        existingStateResponse ?? window.Otzaria.call('reader.getCurrentState', {})
+        existingStateResponse ?? readCurrentReaderState()
       ]);
-      if (sequence !== closedHistorySequence) return;
+      if (!current()) return;
       const history = unwrapHostResponse(historyResponse);
       const state = unwrapHostResponse(stateResponse);
-      const openIdentities = new Set(
-        readerTabs(state).flatMap((book) => historyIdentityAliases(book))
-      );
+      openTabsSignature = currentOpenTabsSignature(state);
+      const openIdentities = new Set(readerTabs(state).flatMap(historyIdentityAliases));
       const seen = new Set();
       let closed = (Array.isArray(history) ? history : [])
-        .map(normalizeHistoryBook)
-        .filter(Boolean)
+        .map(normalizeHistoryBook).filter(Boolean)
         .filter((book) => {
           const identity = historyIdentity(book);
-          const isOpen = historyIdentityAliases(book).some((alias) => openIdentities.has(alias));
-          if (isOpen || seen.has(identity)) return false;
+          if (seen.has(identity) || historyIdentityAliases(book).some((alias) => openIdentities.has(alias))) return false;
           seen.add(identity);
           return true;
         });
-      if (closed.length) {
+      const missing = closed.map((book, index) => ({ book, index })).filter(({ book }) => !book.categoryPath);
+      if (missing.length && current()) {
         try {
-          const resolvedResponse = await window.Otzaria.call('library.resolveBooks', {
-            items: closed.map((book) => book.id !== null
+          const resolved = unwrapHostResponse(await window.Otzaria.call('library.resolveBooks', {
+            items: missing.map(({ book }) => book.id !== null
               ? { id: book.id, type: book.type, ...(book.source ? { source: book.source } : {}) }
-              : book.external
-                ? { external: book.external }
+              : book.external ? { external: book.external }
                 : { bookId: book.bookId, type: book.type, ...(book.source ? { source: book.source } : {}) })
+          }));
+          if (!current()) return;
+          if (Array.isArray(resolved)) missing.forEach(({ index }, i) => {
+            closed[index] = { ...closed[index], categoryPath: String(resolved[i]?.categoryPath || '').trim() };
           });
-          const resolved = unwrapHostResponse(resolvedResponse);
-          if (sequence !== closedHistorySequence) return;
-          if (Array.isArray(resolved)) {
-            closed = closed.map((book, index) => ({
-              ...book,
-              categoryPath: String(resolved[index]?.categoryPath || book.categoryPath || '').trim()
-            }));
-          }
         } catch (error) {
-          console.warn('[home-page] Closed history paths could not be resolved', error);
+          if (current()) console.warn('[home-page] Closed history paths could not be resolved', error);
         }
       }
+      if (!current()) return;
       closedHistoryBooks = closed;
-      renderClosedHistory(closedHistoryBooks);
-      closedHistoryStatus.textContent = closedHistoryBooks.length ? '' : 'אין כרגע ספרים סגורים בהיסטוריה.';
+      renderClosedHistory(closed);
+      closedHistoryStatus.textContent = closed.length ? '' : 'אין כרגע ספרים סגורים בהיסטוריה.';
     } catch (error) {
-      if (sequence !== closedHistorySequence) return;
-      closedHistoryList.replaceChildren(closedHistoryLoadMoreButton);
-      closedHistoryRenderKey = '';
-      closedHistoryLoadMoreButton.classList.add('hidden');
+      if (!current()) return;
+      // Retain usable history during a temporary host failure.
       closedHistoryStatus.textContent = 'לא ניתן לטעון את היסטוריית הספרים.';
-      console.error('[home-page] Closed history loading failed', error);
+      console.warn('[home-page] Closed history loading failed', error);
     } finally {
       if (sequence === closedHistorySequence) refreshClosedHistoryButton.disabled = false;
     }
@@ -6634,15 +7600,15 @@
   }
 
   function stopClosedBooksMonitor() {
+    closedBooksMonitorEnabled = false;
     closedBooksMonitorGeneration += 1;
     if (closedBooksMonitorTimer !== null) clearTimeout(closedBooksMonitorTimer);
     closedBooksMonitorTimer = null;
   }
 
   function scheduleClosedBooksMonitor(delay, generation) {
-    if (generation !== closedBooksMonitorGeneration || pluginSuspended ||
-        document.visibilityState === 'hidden' || closedBooksMonitorRunning ||
-        closedBooksMonitorTimer !== null) return;
+    if (!closedBooksMonitorEnabled || generation !== closedBooksMonitorGeneration ||
+        !runtimeBackgroundActive() || closedBooksMonitorRunning || closedBooksMonitorTimer !== null) return;
     closedBooksMonitorTimer = setTimeout(() => {
       closedBooksMonitorTimer = null;
       void monitorClosedBooks(generation);
@@ -6651,41 +7617,57 @@
   }
 
   async function monitorClosedBooks(generation) {
-    if (generation !== closedBooksMonitorGeneration || closedBooksMonitorRunning ||
-        pluginSuspended || document.visibilityState === 'hidden') return;
+    if (!closedBooksMonitorEnabled || generation !== closedBooksMonitorGeneration ||
+        closedBooksMonitorRunning || !runtimeBackgroundActive()) return;
     closedBooksMonitorRunning = true;
     try {
-      const response = await window.Otzaria.call('reader.getCurrentState', {});
-      if (generation !== closedBooksMonitorGeneration || pluginSuspended ||
-          document.visibilityState === 'hidden') return;
+      const response = await readCurrentReaderState();
+      if (!closedBooksMonitorEnabled || generation !== closedBooksMonitorGeneration || !runtimeBackgroundActive()) return;
       const signature = currentOpenTabsSignature(unwrapHostResponse(response));
-      if (openTabsSignature !== null && signature !== openTabsSignature) {
-        void loadClosedHistory({ force: true, stateResponse: response });
-      }
+      const changed = openTabsSignature !== null && signature !== openTabsSignature;
+      closedBooksMonitorDelay = changed ? 1500 : Math.min(15000, Math.max(1500, closedBooksMonitorDelay * 2));
+      if (changed) void loadClosedHistory({ force: true, stateResponse: response });
       openTabsSignature = signature;
     } catch (error) {
+      closedBooksMonitorDelay = Math.min(15000, Math.max(3000, closedBooksMonitorDelay * 2));
       console.warn('[home-page] Open tabs monitor failed', error);
     } finally {
       closedBooksMonitorRunning = false;
-      scheduleClosedBooksMonitor(generation === closedBooksMonitorGeneration ? 1500 : 250,
+      // A stopped monitor cannot restart itself when an old RPC completes.
+      if (closedBooksMonitorEnabled) scheduleClosedBooksMonitor(
+        generation === closedBooksMonitorGeneration ? closedBooksMonitorDelay : 250,
         closedBooksMonitorGeneration);
     }
   }
 
   function startClosedBooksMonitor() {
     stopClosedBooksMonitor();
+    if (!runtimeBackgroundActive()) return;
+    closedBooksMonitorEnabled = true;
+    closedBooksMonitorDelay = 1500;
     scheduleClosedBooksMonitor(250, closedBooksMonitorGeneration);
   }
 
   async function cancelActiveContentSearch({ showMessage = false } = {}) {
-    const iterator = activeContentIterator;
     contentSearchSequence += 1;
+    const operation = contentSearchOperation;
+    if (operation) {
+      operation.cancelled = true;
+      for (const timer of operation.timers) clearTimeout(timer);
+      operation.timers.clear();
+      for (const cancel of operation.cancelWaiters) cancel();
+      operation.cancelWaiters.clear();
+      for (const iterator of [...operation.streams]) closeContentIterator(iterator, operation);
+      for (const worker of [...operation.workers]) worker.cancel();
+    }
+    // Cover an iterator created by an older integration path as well.
+    if (activeContentIterator) closeContentIterator(activeContentIterator, operation);
     activeContentIterator = null;
+    resetContentSearchRenderQueue();
+    contentSearchLoadingMore = false;
     contentSearchResults.setAttribute('aria-busy', 'false');
     if (showMessage) contentSearchStatus.textContent = 'החיפוש הושהה. אפשר להפעיל אותו שוב מהשדה.';
-    if (typeof iterator?.return === 'function') {
-      try { await iterator.return(); } catch {}
-    }
+    updateContentSearchPagination();
   }
 
   function setStatus(message = '', isError = false) {
@@ -6694,6 +7676,7 @@
   }
 
   function clearResults() {
+    searchSequence += 1;
     currentBooks = [];
     activeResultIndex = -1;
     results.replaceChildren();
@@ -6885,6 +7868,11 @@
     if (id !== null) {
       return `id:${id}|${String(book?.type || '')}|${String(book?.source || 'library')}`;
     }
+    const uid = String(book?.bookUid || '').trim();
+    if (uid) return `uid:${uid}`;
+    if (book?.external?.provider && book.external.id != null) {
+      return `external:${String(book.external.provider)}:${String(book.external.id)}`;
+    }
     return [
       `book:${String(book?.bookId || '')}`,
       `type:${String(book?.type || '')}`,
@@ -6893,89 +7881,116 @@
     ].join('|');
   }
 
-  function flattenLibraryTree(node, parentPath = '') {
-    if (!node || typeof node !== 'object') return [];
+  function invalidateLibraryCaches() {
+    libraryTreeSequence += 1;
+    if (typeof invalidateEditorTocCache === 'function') invalidateEditorTocCache();
+    libraryTreeCache = null;
+    libraryTreePromise = null;
+    libraryTreeExpiresAt = 0;
+    libraryTreeUnavailable = false;
+    libraryTreeRetryAfter = 0;
+    libraryMetadataCache.clear();
+    libraryMetadataBytes = 0;
+  }
 
-    const title = String(node.title || '').trim();
-    const nodePath = String(node.path || '').trim();
-    const currentPath = nodePath || (
-      parentPath && title
-        ? `${parentPath}\\${title}`
-        : title || parentPath
-    );
-
-    const result = [];
-
-    if (Array.isArray(node.books)) {
-      for (const rawBook of node.books) {
-        if (!rawBook || typeof rawBook.title !== 'string') continue;
+  async function flattenLibraryTree(node, parentPath = '', isCurrent = () => true) {
+    const output = [];
+    const stack = [{ node, parentPath }];
+    let characters = 0;
+    let visited = 0;
+    while (stack.length) {
+      if (!isCurrent()) return [];
+      const frame = stack.pop();
+      const current = frame.node;
+      if (!current || typeof current !== 'object') continue;
+      const title = String(current.title || '').trim();
+      const path = String(current.path || '').trim() || (frame.parentPath && title
+        ? `${frame.parentPath}\\${title}` : title || frame.parentPath);
+      for (const raw of Array.isArray(current.books) ? current.books : []) {
+        if (!raw || typeof raw.title !== 'string') continue;
+        const categoryPath = path || String(raw.categoryPath || raw.path || '');
         const book = {
-          ...rawBook,
-          categoryPath: currentPath || rawBook.categoryPath || '',
-          path: currentPath || rawBook.path || ''
+          id: raw.id, bookUid: raw.bookUid, bookId: raw.bookId,
+          title: raw.title, type: raw.type, source: raw.source,
+          isUserBook: raw.isUserBook, external: raw.external ? { provider: raw.external.provider, id: raw.external.id } : undefined,
+          categoryPath, _normalizedPath: normalizeSearchText(categoryPath)
         };
-        result.push(book);
+        characters += categoryPath.length + book._normalizedPath.length + book.title.length + String(book.bookId || '').length;
+        if (output.length >= LIBRARY_PATH_MAX_BOOKS || characters > LIBRARY_PATH_MAX_CHARACTERS) {
+          throw new Error('Library path cache budget exceeded');
+        }
+        output.push(book);
+        if (++visited % 512 === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!isCurrent()) return [];
+        }
       }
+      const children = Array.isArray(current.categories) ? current.categories : [];
+      for (let i = children.length - 1; i >= 0; i -= 1) stack.push({ node: children[i], parentPath: path });
     }
-
-    if (Array.isArray(node.categories)) {
-      for (const category of node.categories) {
-        result.push(...flattenLibraryTree(category, currentPath));
-      }
-    }
-
-    return result;
+    return output;
   }
 
-  async function getLibraryTreeBooks() {
-    if (libraryTreeCache) return libraryTreeCache;
+  function getLibraryTreeBooks() {
+    if (libraryTreeCache && Date.now() < libraryTreeExpiresAt) return Promise.resolve(libraryTreeCache);
     if (libraryTreePromise) return libraryTreePromise;
-
+    if (libraryTreeUnavailable && Date.now() < libraryTreeRetryAfter) return Promise.resolve([]);
+    if (!runtimeBackgroundActive()) return Promise.resolve([]);
+    // A five-minute cache is shared by title, path and scope lookups. Focus is
+    // not evidence that the library changed. Expiry also versions metadata.
+    if (libraryTreeCache) invalidateLibraryCaches();
     const sequence = ++libraryTreeSequence;
-    libraryTreePromise = (async () => {
-      const response = await window.Otzaria.call('library.getTree', {
-        includeBooks: true
-      });
+    const generation = runtimeGeneration;
+    const current = () => sequence === libraryTreeSequence && generation === runtimeGeneration && runtimeBackgroundActive();
+    const request = (async () => {
+      const response = await window.Otzaria.call('library.getTree', { includeBooks: true });
+      if (!current()) return [];
       const tree = unwrapHostResponse(response);
-      if (!tree || typeof tree !== 'object') return [];
-
-      const books = flattenLibraryTree(tree);
-      if (sequence === libraryTreeSequence) {
+      if (!tree || typeof tree !== 'object') throw new Error('Library tree response is unavailable');
+      const books = await flattenLibraryTree(tree, '', current);
+      if (current()) {
         libraryTreeCache = books;
+        libraryTreeExpiresAt = Date.now() + LIBRARY_CACHE_TTL_MS;
+        libraryTreeUnavailable = false;
       }
-      return books;
+      return current() ? books : [];
     })().catch((error) => {
-      console.warn('[book-home] Library tree lookup failed', error);
+      if (current()) {
+        libraryTreeUnavailable = true;
+        libraryTreeRetryAfter = Date.now() + 30000;
+        console.warn('[book-home] Library path search is unavailable', error);
+      }
       return [];
-    }).finally(() => {
-      libraryTreePromise = null;
     });
-
-    return libraryTreePromise;
+    libraryTreePromise = request;
+    void request.finally(() => {
+      if (libraryTreePromise === request) libraryTreePromise = null;
+    }).catch(() => {});
+    return request;
   }
 
-  async function enrichCategoryPathsBulk(books) {
+  async function enrichCategoryPathsBulk(books, isCurrent = () => runtimeBackgroundActive()) {
     const input = Array.isArray(books) ? books : [];
     const indexed = input.map((book, index) => ({ index, id: numericBookId(book?.id) }))
-      .filter((item) => item.id !== null);
-    if (!indexed.length) return input;
+      .filter((item) => item.id !== null && !input[item.index].categoryPath);
+    if (!indexed.length || !isCurrent()) return input;
     const output = input.map((book) => ({ ...book }));
-    for (let start = 0; start < indexed.length; start += 20000) {
-      const chunk = indexed.slice(start, start + 20000);
+    // A visible finder page contains at most 130 entries; avoid giant bridge
+    // messages if another caller supplies a larger array.
+    for (let start = 0; start < indexed.length && isCurrent(); start += 200) {
+      const chunk = indexed.slice(start, start + 200);
       try {
-        const paths = await callHostWithRetry('library.resolveCategoryPaths', {
+        const paths = unwrapHostResponse(await window.Otzaria.call('library.resolveCategoryPaths', {
           ids: chunk.map((item) => item.id)
-        }, { retries: 1 });
+        }));
+        if (!isCurrent()) return input;
         if (!Array.isArray(paths)) continue;
         paths.forEach((path, offset) => {
           const target = chunk[offset];
-          if (target && path && !output[target.index].categoryPath) {
-            output[target.index].categoryPath = String(path);
-          }
+          if (target && path) output[target.index].categoryPath = String(path);
         });
       } catch (error) {
-        const details = hostErrorDetails(error);
-        if (details.code !== 'error.unknown_method') {
+        if (isCurrent() && hostErrorDetails(error).code !== 'error.unknown_method') {
           console.debug('[book-home] Bulk category path lookup unavailable', error);
         }
         break;
@@ -6984,27 +7999,26 @@
     return output;
   }
 
-  async function findPathBooks(query, regularBooks) {
+  async function findPathBooks(query, regularBooks, isCurrent = () => runtimeBackgroundActive()) {
+    if (!isCurrent()) return [];
+    const normalizedQuery = normalizeSearchText(query);
+    if (!normalizedQuery) return [];
     const treeBooks = await getLibraryTreeBooks();
-    if (!treeBooks.length) return [];
-
+    if (!isCurrent()) return [];
     const regularKeys = new Set(regularBooks.map(treeBookKey));
-
-    const candidates = treeBooks.filter((book) => {
-      if (!libraryPathMatchesQuery(book.categoryPath || book.path, query)) return false;
-      return !regularKeys.has(treeBookKey(book));
-    });
-
-    // Limit the secondary path results so a broad folder query does not
-    // overwhelm the normal title results.
-    const limited = candidates.slice(0, Math.max(20, SEARCH_LIMIT));
-
-    return Promise.all(
-      limited.map(async (book) => ({
-        ...(await enrichBookMetadata(book)),
-        _pathSearchMatch: true
-      }))
-    );
+    const limited = [];
+    for (let i = 0; i < treeBooks.length; i += 1) {
+      const book = treeBooks[i];
+      if (book._normalizedPath.includes(normalizedQuery) && !regularKeys.has(treeBookKey(book))) {
+        limited.push({ ...book, _pathSearchMatch: true });
+        if (limited.length >= Math.max(20, SEARCH_LIMIT)) break;
+      }
+      if (i > 0 && i % 2048 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return [];
+      }
+    }
+    return limited;
   }
 
   function numericBookId(value) {
@@ -7016,34 +8030,120 @@
     return null;
   }
 
-  async function enrichBookMetadata(book) {
+  function metadataIdentity(book) {
     const id = numericBookId(book.id);
-    const stableBookUid = String(book.bookUid || '').trim();
-    const identity = stableBookUid
-      ? { bookUid: stableBookUid }
-      : id !== null
-      ? {
-          id,
-          ...(book.type ? { type: book.type } : {}),
-          ...(book.source ? { source: book.source } : {})
-        }
-      : book.external
-        ? { external: book.external }
-        : {
-            bookId: book.bookId,
-            ...(book.type ? { type: book.type } : {}),
-            ...(book.source ? { source: book.source } : {})
-          };
+    const uid = String(book.bookUid || '').trim();
+    return uid ? { bookUid: uid }
+      : id !== null ? { id, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) }
+      : book.external ? { external: book.external }
+      : { bookId: book.bookId, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
+  }
 
-    try {
-      const response = await window.Otzaria.call('library.getBookMetadata', identity);
-      const metadata = unwrapHostResponse(response);
-      if (!metadata || typeof metadata !== 'object') return book;
-      return { ...book, ...metadata };
-    } catch (error) {
-      console.warn('[book-home] Metadata lookup failed', error);
-      return book;
+  function compactBookMetadata(raw) {
+    const result = {};
+    for (const key of ['id', 'bookUid', 'bookId', 'title', 'type', 'source', 'categoryPath',
+      'path', 'bookPath', 'author', 'authors', 'isPdf', 'isUserBook', 'external']) {
+      if (raw[key] !== undefined) result[key] = raw[key];
     }
+    return result;
+  }
+
+  function mergeBookMetadata(book, metadata) {
+    // Resolver location/reference and caller state always belong to the row.
+    // Metadata fills missing fields without turning a reference into page 1.
+    const result = { ...book };
+    for (const [key, value] of Object.entries(metadata || {})) {
+      if (result[key] == null || result[key] === '') result[key] = value;
+    }
+    return result;
+  }
+
+  function cacheBookMetadata(key, value) {
+    const bytes = JSON.stringify(value).length * 2;
+    if (bytes > METADATA_CACHE_MAX_BYTES) return;
+    const previous = libraryMetadataCache.get(key);
+    if (previous) libraryMetadataBytes -= previous.bytes;
+    libraryMetadataCache.delete(key);
+    libraryMetadataCache.set(key, { value, bytes, expiresAt: Date.now() + LIBRARY_CACHE_TTL_MS });
+    libraryMetadataBytes += bytes;
+    while (libraryMetadataCache.size > METADATA_CACHE_LIMIT || libraryMetadataBytes > METADATA_CACHE_MAX_BYTES) {
+      const oldest = libraryMetadataCache.keys().next().value;
+      libraryMetadataBytes -= libraryMetadataCache.get(oldest).bytes;
+      libraryMetadataCache.delete(oldest);
+    }
+  }
+
+  function pumpBookMetadataQueue() {
+    while (runtimeBackgroundActive() && libraryMetadataActive < METADATA_MAX_CONCURRENT && libraryMetadataQueue.length) {
+      const entry = libraryMetadataQueue.shift();
+      if (entry.generation !== runtimeGeneration || !entry.consumers.some((current) => current())) {
+        entry.resolve(null);
+        continue;
+      }
+      libraryMetadataActive += 1;
+      void (async () => {
+        try {
+          const response = unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', entry.identity));
+          const metadata = response && typeof response === 'object' ? compactBookMetadata(response) : null;
+          if (metadata && entry.generation === runtimeGeneration && entry.libraryVersion === libraryTreeSequence) cacheBookMetadata(entry.key, metadata);
+          entry.resolve(metadata);
+        } catch (error) {
+          entry.resolve(null); // Transient failures are never cached.
+          if (entry.generation === runtimeGeneration) console.debug('[book-home] Metadata lookup failed', error);
+        } finally {
+          libraryMetadataActive -= 1;
+          pumpBookMetadataQueue();
+        }
+      })();
+    }
+  }
+
+  async function enrichBookMetadata(book, options = {}) {
+    const isCurrent = typeof options?.isCurrent === 'function' ? options.isCurrent : () => runtimeBackgroundActive();
+    const fields = Array.isArray(options?.fields) ? options.fields : ['type', 'categoryPath', 'authors'];
+    if (!book || !isCurrent() || fields.every((key) => book[key] != null && book[key] !== '')) return book;
+    const identity = metadataIdentity(book);
+    const key = `${libraryTreeSequence}:${JSON.stringify(identity)}:${finderBookFolderKey(book)}`;
+    const cached = libraryMetadataCache.get(key);
+    if (cached && Date.now() < cached.expiresAt) {
+      libraryMetadataCache.delete(key);
+      libraryMetadataCache.set(key, cached);
+      return mergeBookMetadata(book, cached.value);
+    }
+    if (cached) {
+      libraryMetadataCache.delete(key);
+      libraryMetadataBytes -= cached.bytes;
+    }
+    let entry = libraryMetadataPending.get(key);
+    if (entry?.generation !== runtimeGeneration) entry = null;
+    if (!entry) {
+      if (libraryMetadataQueue.length >= METADATA_QUEUE_LIMIT) return book;
+      entry = { key, identity, generation: runtimeGeneration, libraryVersion: libraryTreeSequence, consumers: [] };
+      entry.promise = new Promise((resolve) => { entry.resolve = resolve; });
+      libraryMetadataPending.set(key, entry);
+      libraryMetadataQueue.push(entry);
+      void entry.promise.finally(() => {
+        if (libraryMetadataPending.get(key) === entry) libraryMetadataPending.delete(key);
+      });
+    }
+    // A request shared with another still-live UI should not be cancelled just
+    // because the first consumer typed another query.
+    if (entry.consumers.length < 64) entry.consumers.push(isCurrent);
+    pumpBookMetadataQueue();
+    const metadata = await entry.promise;
+    return isCurrent() ? mergeBookMetadata(book, metadata) : book;
+  }
+
+  async function enrichVisibleBooks(books, isCurrent, fields = ['type', 'categoryPath']) {
+    const output = books.slice();
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(METADATA_MAX_CONCURRENT, books.length) }, async () => {
+      while (cursor < books.length && isCurrent()) {
+        const index = cursor++;
+        output[index] = await enrichBookMetadata(books[index], { isCurrent, fields });
+      }
+    }));
+    return output;
   }
 
   async function activateExistingBookTab(book, targetIndex = null) {
@@ -7099,6 +8199,7 @@
       book.title ||
       ''
     );
+    searchSequence += 1;
     openingBookId = key;
     if (button) button.disabled = true;
     setStatus(`פותח את „${book.title}”…`);
@@ -7290,6 +8391,8 @@
     const index = Number.isFinite(Number(book?.index)) ? Math.trunc(Number(book.index)) : null;
     const identity = uid ? `uid:${uid}` :
       id !== null ? `id:${source || '*'}:${type || '*'}:${id}` :
+      book?.external?.provider && book.external.id != null
+        ? `external:${String(book.external.provider)}:${String(book.external.id)}` :
       `book:${source || '*'}:${type || '*'}:${bookId}|folder:${finderBookFolderKey(book)}`;
     return `${identity}|index:${index == null ? '*' : index}`;
   }
@@ -7312,12 +8415,18 @@
     });
   }
 
+  function ensureReferenceFinderSettings() {
+    if (!referenceFinderSettingsPromise) referenceFinderSettingsPromise = loadReferenceFinderSettings();
+    return referenceFinderSettingsPromise;
+  }
+
   async function loadReferenceFinderSettings() {
+    const revision = referenceFinderSettingsRevision;
     try {
       const stored = unwrapHostResponse(await window.Otzaria.call('storage.get', {
         key: 'book-home.reference-finder.include-personal-books'
       }));
-      if (typeof stored === 'boolean') includePersonalReferenceBooks = stored;
+      if (revision === referenceFinderSettingsRevision && typeof stored === 'boolean') includePersonalReferenceBooks = stored;
     } catch (error) {
       console.debug('[book-home] Reference finder settings unavailable; defaults are used', error);
     }
@@ -7337,16 +8446,32 @@
     }
   }
 
-  async function findReferenceBooks(query) {
+  async function finderHostCall(method, params, isCurrent) {
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt += 1) {
+      try { return unwrapHostResponse(await window.Otzaria.call(method, params)); }
+      catch (error) {
+        const details = hostErrorDetails(error);
+        if (!isCurrent()) return [];
+        if (attempt || !(details.retryable || ['error.rate_limited', 'error.timeout'].includes(details.code))) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+    }
+    return [];
+  }
+
+  async function findReferenceBooks(query, isCurrent = () => runtimeBackgroundActive()) {
+    await ensureReferenceFinderSettings();
+    if (!isCurrent()) return [];
     const normalized = String(query || '').trim();
     if (normalized.length < 2) return [];
     try {
-      const data = await callHostWithRetry('library.resolveRef', {
+      const data = await finderHostCall('library.resolveRef', {
         ref: normalized,
         // The native find-ref engine caps its ranked result set at 100.
         // Ask for the complete native window instead of silently truncating at 10.
         limit: 100
-      }, { retries: 1 });
+      }, isCurrent);
+      if (!isCurrent()) return [];
       return (Array.isArray(data) ? data : [])
         .filter((hit) => includePersonalReferenceBooks || hit?.isUserBook !== true)
         .map((hit) => ({
@@ -7366,22 +8491,23 @@
         _resolvedReference: true
       }));
     } catch (error) {
+      if (!isCurrent()) return [];
       const details = hostErrorDetails(error);
       if (details.code !== 'error.unknown_method' && details.code !== 'error.unavailable') throw error;
       // Defensive compatibility fallback for hosts that do not expose
       // resolveRef despite the declared minimum version.
       const parsed = parseReferenceQuery(normalized);
       if (!parsed) return [];
-      const data = await callHostWithRetry('library.findBooks', {
+      const data = await finderHostCall('library.findBooks', {
         query: parsed.bookQuery,
         limit: 6
-      }, { retries: 1 });
+      }, isCurrent);
       const books = normalizeBooks(data);
-      return Promise.all(books.map(async (book) => ({
-        ...(await enrichBookMetadata(book)),
+      return (await enrichVisibleBooks(books, isCurrent)).map((book) => ({
+        ...book,
         requestedRef: parsed.ref,
         requestedReference: normalized
-      })));
+      }));
     }
   }
 
@@ -7402,99 +8528,135 @@
     }
   }
 
-  async function searchBooks(rawQuery) {
-    const query = rawQuery.trim();
-    const currentSequence = ++searchSequence;
+  function finderResultKey(book) {
+    return book._finderKey || `${treeBookKey(book)}|${Number(book.index) || 0}|${book.requestedReference || ''}`;
+  }
 
+  function publishFinderResults(books) {
+    const selected = currentBooks[activeResultIndex];
+    const selectedKey = selected && finderResultKey(selected);
+    const prepared = books.map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
+    let next = prepared;
+    if (selectedKey) {
+      // Once navigation starts, keep visible positions stable. Newly resolved
+      // references are still available, without moving Enter to another book.
+      const byKey = new Map(prepared.map((book) => [finderResultKey(book), book]));
+      next = currentBooks.map((book) => byKey.get(finderResultKey(book)) || book);
+      const existing = new Set(next.map(finderResultKey));
+      next.push(...prepared.filter((book) => !existing.has(finderResultKey(book))));
+    }
+    activeResultIndex = selectedKey ? next.findIndex((book) => finderResultKey(book) === selectedKey) : -1;
+    renderResults(next);
+  }
+
+  function selectFinderResult(index) {
+    const previous = document.getElementById(`book-result-${activeResultIndex}`);
+    const nextIndex = Math.max(0, Math.min(currentBooks.length - 1, index));
+    const next = document.getElementById(`book-result-${nextIndex}`);
+    if (!next || next.disabled) return;
+    if (previous !== next) {
+      previous?.setAttribute('aria-selected', 'false');
+      previous?.classList.remove('active');
+      next.setAttribute('aria-selected', 'true');
+      next.classList.add('active');
+    }
+    activeResultIndex = nextIndex;
+    input.setAttribute('aria-activedescendant', next.id);
+    next.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function searchBooks(rawQuery) {
+    const query = String(rawQuery || '').trim();
+    const currentSequence = ++searchSequence;
+    const generation = runtimeGeneration;
+    const current = () => currentSequence === searchSequence && generation === runtimeGeneration && runtimeBackgroundActive();
     if (query.length < MIN_QUERY_LENGTH) {
       clearResults();
       setStatus('');
       return;
     }
-
+    activeResultIndex = -1;
     setStatus('מחפש…');
+    let regularBooks = [];
+    let referenceBooks = [];
+    let titleResults = [];
+    let pathResults = [];
+    let correction = null;
+    const publishPrimary = () => {
+      if (!current()) return;
+      titleResults = dedupeFinderResults([...referenceBooks, ...regularBooks]).map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
+      if (titleResults.length) publishFinderResults(titleResults);
+    };
     try {
-      // Primary results: the normal title search remains first.
-      const [response, referenceBooks] = await Promise.all([
-        callHostWithRetry('library.findBooks', {
-          query,
-          limit: SEARCH_LIMIT
+      // A slow reference resolver, metadata call or whole-library tree does
+      // not hold back book identities that have already arrived.
+      await Promise.all([
+        finderHostCall('library.findBooks', { query, limit: SEARCH_LIMIT }, current).then((response) => {
+          if (!current()) return;
+          regularBooks = normalizeBooks(response);
+          publishPrimary();
         }),
-        findReferenceBooks(query).catch((error) => {
-          console.warn('[book-home] Reference lookup failed; using title results', error);
-          return [];
+        findReferenceBooks(query, current).then((books) => {
+          if (!current()) return;
+          referenceBooks = books;
+          publishPrimary();
+        }).catch((error) => {
+          if (current()) console.warn('[book-home] Reference lookup failed; using title results', error);
         })
       ]);
-
-      if (currentSequence !== searchSequence) return;
-      const regularBooks = await Promise.all(
-        normalizeBooks(response).map(enrichBookMetadata)
-      );
-
-      // resolveRef uses the same find_ref engine as Otzaria's native
-      // "איתור מקורות". Keep it additive to the existing title/path finder.
-      // Resolved references are ranked first because they carry an exact
-      // destination; dedupeFinderResults prevents duplicate book+location rows.
-      const titleResults = dedupeFinderResults(
-        await enrichCategoryPathsBulk([...referenceBooks, ...regularBooks])
-      );
-
-      if (currentSequence !== searchSequence) return;
-
-      // Secondary results: books whose category/tree path contains the query,
-      // including multi-folder paths such as:
-      // שולחן ערוך\\יורה דעה\\קפג
-      // for the query "שולחן ערוך יורה דעה".
-      const pathResults = await findPathBooks(query, titleResults);
-
-      if (currentSequence !== searchSequence) return;
-
+      if (!current()) return;
+      // Run independent secondary work together. Each stage publishes only in
+      // this query's context; expensive enrichment is limited to visible rows.
+      const pathPromise = findPathBooks(query, titleResults, current).then((books) => {
+        if (!current()) return;
+        pathResults = books;
+        publishFinderResults(dedupeFinderResults([...titleResults, ...pathResults]));
+      });
+      const metadataPromise = enrichVisibleBooks(titleResults, current).then((books) => enrichCategoryPathsBulk(books, current)).then((books) => {
+        if (!current()) return;
+        titleResults = books;
+        publishFinderResults(dedupeFinderResults([...titleResults, ...pathResults]));
+      });
+      await Promise.all([pathPromise, metadataPromise]);
+      if (!current()) return;
       let combined = dedupeFinderResults([...titleResults, ...pathResults]);
-
-      // If the user accidentally typed Hebrew using an English keyboard layout,
-      // keep the original search intact and only try the converted form when it found nothing.
-      const keyboardCorrectedQuery = !combined.length ? englishKeyboardToHebrew(query) : null;
-      if (keyboardCorrectedQuery && keyboardCorrectedQuery !== query) {
-        try {
-          const correctedResponse = await window.Otzaria.call('library.findBooks', {
-            query: keyboardCorrectedQuery,
-            limit: SEARCH_LIMIT
-          });
-          if (currentSequence !== searchSequence) return;
-          const correctedBooks = await Promise.all(
-            normalizeBooks(unwrapHostResponse(correctedResponse)).map(enrichBookMetadata)
-          );
-          const correctedPathResults = await findPathBooks(keyboardCorrectedQuery, correctedBooks);
-          combined = dedupeFinderResults([...correctedBooks, ...correctedPathResults]);
-          if (combined.length) setStatus(`לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו תוצאות לפי „${keyboardCorrectedQuery}”.`);
-        } catch (correctedError) {
-          console.warn('[book-home] Keyboard-layout correction search failed', correctedError);
-        }
+      // Keyboard correction starts only after both original title/reference and
+      // path searches are known to be empty, and not when path lookup failed.
+      const corrected = !combined.length && !libraryTreeUnavailable ? englishKeyboardToHebrew(query) : null;
+      if (corrected && corrected !== query) {
+        const response = await finderHostCall('library.findBooks', { query: corrected, limit: SEARCH_LIMIT }, current);
+        if (!current()) return;
+        const correctedBooks = normalizeBooks(response);
+        if (correctedBooks.length) publishFinderResults(correctedBooks);
+        const correctedPaths = await findPathBooks(corrected, correctedBooks, current);
+        if (!current()) return;
+        combined = dedupeFinderResults([...correctedBooks, ...correctedPaths]);
+        combined = await enrichVisibleBooks(combined, current);
+        if (!current()) return;
+        correction = corrected;
       }
-
-      activeResultIndex = -1;
-      renderResults(combined);
-
-      if (combined.length) {
-        setStatus(
-          pathResults.length
-            ? `נמצאו ${titleResults.length} לפי שם ו-${pathResults.length} לפי נתיב.`
-            : ''
-        );
-      } else {
-        setStatus('לא נמצאו ספרים בשם או בנתיב זה');
-      }
+      if (!current()) return;
+      publishFinderResults(combined);
+      if (libraryTreeUnavailable) setStatus('חיפוש הנתיבים אינו זמין כרגע; מוצגות תוצאות לפי שם ומראה מקום.');
+      else if (combined.length && correction) setStatus(`לא נמצאו תוצאות לפי ההקלדה המקורית; נמצאו תוצאות לפי „${correction}”.`);
+      else if (combined.length) setStatus(pathResults.length ? `נמצאו ${titleResults.length} לפי שם ו-${pathResults.length} לפי נתיב.` : '');
+      else setStatus('לא נמצאו ספרים בשם או בנתיב זה');
     } catch (error) {
-      if (currentSequence !== searchSequence) return;
-      clearResults();
-      setStatus('לא ניתן לחפש כעת. נסה שוב.', true);
+      if (!current()) return;
+      if (!currentBooks.length) clearResults();
+      setStatus('לא ניתן להשלים את החיפוש כעת. נסה שוב.', true);
       console.error('[book-home] Search failed', error);
     }
   }
 
   function queueSearch() {
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => searchBooks(input.value), SEARCH_DELAY_MS);
+    // Invalidate before the debounce: old async stages cannot repaint the new
+    // input's list or supply an outdated Enter target during the delay.
+    clearResults();
+    debounceTimer = setTimeout(() => {
+      if (runtimeBackgroundActive()) void searchBooks(input.value);
+    }, SEARCH_DELAY_MS);
   }
 
   form.addEventListener('submit', (event) => {
@@ -7515,6 +8677,7 @@
   });
 
   referencePersonalBooksToggle.addEventListener('change', () => {
+    referenceFinderSettingsRevision += 1;
     includePersonalReferenceBooks = referencePersonalBooksToggle.checked;
     void saveReferenceFinderSettings();
     if (input.value.trim().length >= MIN_QUERY_LENGTH) void searchBooks(input.value);
@@ -7553,10 +8716,20 @@
     }
   });
 
+  contentSearchInput.addEventListener('focus', () => { void ensureContentSearchReady(); }, { once: true });
+
   contentSearchInput.addEventListener('input', () => {
+    void cancelActiveContentSearch();
+    contentSearchOperation = null;
+    contentSearchBasePayload = null;
+    contentHighlightPlans.clear();
+    contentSearchResults.replaceChildren();
+    contentSearchResults.classList.add('hidden');
+    contentSearchResultKeys.clear();
+    resetContentSearchMeta();
+    contentSearchStatus.textContent = '';
     contentSearchClearButton.classList.toggle('hidden', !contentSearchInput.value);
     if (selectedContentMode === 'advanced') {
-      renderExpertSearchEditors();
       updateContentSettingsAvailability();
     }
     activeContentResultIndex = syncComboboxActiveOption(
@@ -7569,7 +8742,8 @@
 
   contentSearchClearButton.addEventListener('click', clearContentSearch);
 
-  contentSearchHistoryButton.addEventListener('click', () => {
+  contentSearchHistoryButton.addEventListener('click', async () => {
+    await ensureContentSearchHistoryReady();
     if (!contentSearchHistory.length) return;
     const willOpen = contentSearchHistoryPanel.classList.contains('hidden');
     contentSearchHistoryPanel.classList.toggle('hidden', !willOpen);
@@ -7580,12 +8754,15 @@
     }
   });
 
-  contentSettingsButton.addEventListener('click', (event) => {
+  contentSettingsButton.addEventListener('click', async (event) => {
     const willOpen = contentSettingsPanel.classList.contains('hidden');
     contentSettingsPanel.classList.toggle('hidden', !willOpen);
     contentSettingsButton.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
       closeContentSearchHistory();
+      await ensureContentSearchReady();
+      if (contentSettingsPanel.classList.contains('hidden')) return;
+      updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
       // Keyboard-generated clicks have detail === 0. Move focus into the
       // panel instead of leaving it stranded on the settings icon.
       if (event.detail === 0) {
@@ -7595,14 +8772,18 @@
     }
   });
 
-  contentScopeButton.addEventListener('click', () => {
+  contentScopeButton.addEventListener('click', async () => {
     const open = contentScopeMenu.classList.contains('hidden');
     contentScopeMenu.classList.toggle('hidden', !open);
     contentScopeButton.setAttribute('aria-expanded', String(open));
-    if (open) contentScopeSearch.focus();
+    if (open) {
+      await ensureContentSearchReady();
+      if (!contentScopeMenu.classList.contains('hidden')) contentScopeSearch.focus();
+    } else { contentScopeSearchSequence += 1; clearTimeout(contentScopeSearchTimer); }
   });
 
   contentScopeSearch.addEventListener('input', () => {
+    contentScopeSearchSequence += 1;
     clearTimeout(contentScopeSearchTimer);
     contentScopeSearchTimer = setTimeout(() => { void searchContentScope(); }, SEARCH_DELAY_MS);
   });
@@ -7619,6 +8800,7 @@
   });
 
   contentScopeEra.addEventListener('change', () => {
+    contentSettingsChangedFields.add('scope');
     const selectedEra = contentScopeEra.value;
     if (selectedEra === '__all__') {
       contentScope.eras = [];
@@ -7634,24 +8816,33 @@
   });
 
   contentScopeCard.addEventListener('change', () => {
+    contentSettingsChangedFields.add('scope');
     contentScope.cardId = String(contentScopeCard.value || '');
     if (contentScope.cardId) contentScope.books = [];
     renderContentScope();
     void saveContentSearchSettings();
   });
 
+  document.addEventListener('book-home-language-applied', renderContentScopeCardOptions);
+
+  contentSearchPrevious.addEventListener('click', () => { void navigateContentSearchPage(-1); });
+  contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open) renderContentBookCounts(); });
+
   contentSearchLoadMore.addEventListener('click', () => {
     void loadMoreContentSearchResults();
   });
 
   contentScopeBase.addEventListener('change', () => {
+    contentSettingsChangedFields.add('scope');
     contentScope.baseBooksOnly = contentScopeBase.checked;
     renderContentScope();
     void saveContentSearchSettings();
   });
 
-  Object.values(contentSettingElements).forEach((element) => {
+  Object.entries(contentSettingElements).forEach(([field, element]) => {
+    element.addEventListener('input', () => { contentSettingsChangedFields.add(field); });
     element.addEventListener('change', () => {
+      contentSettingsChangedFields.add(field);
       updateContentSettingsAvailability();
       void saveContentSearchSettings();
     });
@@ -7662,7 +8853,9 @@
 
   [contentAnyOrder, contentRegexEnabled, contentRegexCaseSensitive]
     .forEach((element) => element.addEventListener('change', () => {
+      contentSettingsChangedFields.add(element === contentAnyOrder ? 'anyOrder' : element === contentRegexEnabled ? 'regexEnabled' : 'regexCaseSensitive');
       if (element === contentRegexEnabled) {
+        contentSettingsChangedFields.add('anyOrder');
         contentRegexOptions.classList.toggle('hidden', !contentRegexEnabled.checked);
         contentAnyOrder.disabled = contentRegexEnabled.checked;
         if (contentRegexEnabled.checked) contentAnyOrder.checked = false;
@@ -7673,6 +8866,8 @@
   contentModeButtons.forEach((button) => {
     button.addEventListener('click', () => {
       if (selectedContentMode !== 'fuzzy') contentOptionsByMode[selectedContentMode] = readVisibleContentOptions();
+      contentSettingsChangedFields.add('mode');
+      contentSettingsChangedFields.add('optionsByMode');
       selectedContentMode = button.dataset.mode;
       updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
       void saveContentSearchSettings();
@@ -7680,6 +8875,7 @@
   });
 
   contentResetSettings.addEventListener('click', () => {
+    for (const field of Object.keys(defaultContentSearchSettings)) contentSettingsChangedFields.add(field);
     contentPerQueryState = { positive: null, negative: null };
     applyContentSettingsToForm(defaultContentSearchSettings);
     void saveContentSearchSettings();
@@ -7691,26 +8887,22 @@
   input.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' && currentBooks.length) {
       event.preventDefault();
-      activeResultIndex = Math.min(currentBooks.length - 1, activeResultIndex + 1);
-      renderResults(currentBooks);
+      selectFinderResult(activeResultIndex + 1);
       return;
     }
     if (event.key === 'ArrowUp' && currentBooks.length) {
       event.preventDefault();
-      activeResultIndex = Math.max(0, activeResultIndex - 1);
-      renderResults(currentBooks);
+      selectFinderResult(activeResultIndex - 1);
       return;
     }
     if (event.key === 'Home' && currentBooks.length) {
       event.preventDefault();
-      activeResultIndex = 0;
-      renderResults(currentBooks);
+      selectFinderResult(0);
       return;
     }
     if (event.key === 'End' && currentBooks.length) {
       event.preventDefault();
-      activeResultIndex = currentBooks.length - 1;
-      renderResults(currentBooks);
+      selectFinderResult(currentBooks.length - 1);
       return;
     }
     if (event.key === 'Escape') {
@@ -7807,12 +8999,11 @@
 
 
   cardBookSearch.addEventListener('input', () => {
-    clearTimeout(cardSuggestionTimer);
+    hideCardSuggestions();
     cardSuggestionTimer = setTimeout(
       () => { void searchBooksForCard(cardBookSearch.value); },
       CARD_SEARCH_DELAY_MS
     );
-    persistCardEditorRecovery();
   });
 
   cardBookSearch.addEventListener('keydown', (event) => {
@@ -7875,8 +9066,8 @@
     const willOpen = advancedCardOptions.classList.contains('hidden');
     advancedCardOptions.classList.toggle('hidden', !willOpen);
     advancedCardOptionsButton.setAttribute('aria-expanded', String(willOpen));
+    renderCardLayoutRules();
     if (willOpen) {
-      renderCardLayoutRules();
       addCardLayoutRuleButton?.focus();
     }
   })
@@ -7885,26 +9076,21 @@
 
   cardConflictDefault.addEventListener('change', () => {
     editingConflictDefault = cardConflictDefault.value;
-    persistCardEditorRecovery();
   });
 
   cardName.addEventListener('input', () => {
     if (cardName.value.trim()) setCardNameError('');
-    persistCardEditorRecovery();
   });
 
-  cardEditorForm.addEventListener('input', (event) => {
-    if (event.target !== cardName && event.target !== cardBookSearch) {
-      persistCardEditorRecovery();
-    }
-  });
+  cardEditorForm.addEventListener('input', persistCardEditorRecovery);
   cardEditorForm.addEventListener('change', persistCardEditorRecovery);
 
   restoreCardDraftButton.addEventListener('click', () => {
-    const previous = suspendedCardDrafts.at(-1);
+    const current = flushCardEditorRecovery();
+    if (current === false) return;
+    const previous = suspendedCardDrafts.filter((draft) => draft.draftId !== currentCardDraftId).at(-1);
     if (!previous) return;
 
-    const current = captureCardEditorDraft();
     if (current) {
       suspendedCardDrafts = suspendedCardDrafts.filter((draft) =>
         draft.draftId !== current.draftId
@@ -7920,11 +9106,10 @@
     persistSuspendedCardDrafts();
 
     if (cardEditor.open) cardEditor.close();
-    restoreCardEditorDraft(selected);
-    setCardStatus('הטיוטה הקודמת נפתחה. הטיוטה שעבדת עליה נשמרה ברקע.');
+    if (restoreCardEditorDraft(selected)) setCardStatus('הטיוטה הקודמת נפתחה. הטיוטה שעבדת עליה נשמרה ברקע.');
   });
 
-  window.addEventListener('beforeunload', persistCardEditorRecovery);
+  window.addEventListener('beforeunload', flushCardEditorRecovery);
 
   toolbarCardSearch.addEventListener('input', () => {
     activeToolbarCardIndex = -1;
@@ -7978,6 +9163,16 @@
 
   cardEditorForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    flushCardEditorRecovery();
+    if (!editorDataWithinLimits(editingCardBooks, editingCardLayoutRules)) return;
+    if (editingCardLayoutRules.some((rule) =>
+      rule.mode === 'side' ? rule.bookIndexes.length !== 2 : rule.bookIndexes.length < 1)) {
+      setCardStatus('יש להשלים את בחירת הספרים בקבוצות הפתיחה או להסיר קבוצה ריקה לפני השמירה.', true);
+      advancedCardOptions.classList.remove('hidden');
+      advancedCardOptionsButton.setAttribute('aria-expanded', 'true');
+      renderCardLayoutRules();
+      return;
+    }
 
     let name = cardName.value.trim();
 
@@ -8068,6 +9263,7 @@
       books: editingCardBooks,
       conflictDefault: editingConflictDefault,
       layoutRules: cloneData(editingCardLayoutRules),
+      hiddenFromHome: existingIndex >= 0 && cards[existingIndex].hiddenFromHome === true,
       createdAt: existingIndex >= 0
         ? cards[existingIndex].createdAt
         : new Date().toISOString(),
@@ -8087,9 +9283,9 @@
       persistSuspendedCardDrafts();
       closeCardEditor();
     } catch (error) {
-      cards = previous;
+      if (error?.rollbackAllowed !== false) cards = previous;
       renderCards();
-      setCardStatus('שמירת הכרטיס נכשלה.', true);
+      setCardStatus(error?.code === 'CARD_SAVE_BUSY' ? error.message : 'שמירת הכרטיס נכשלה.', true);
       console.error('[home-page] Card saving failed', error);
     } finally {
       setEditorButtonBusy(saveButton, false);
@@ -8134,6 +9330,8 @@
     }
     if (!event.target.closest?.('.content-scope-wrap')) {
       contentScopeMenu.classList.add('hidden');
+      contentScopeSearchSequence += 1;
+      clearTimeout(contentScopeSearchTimer);
       contentScopeButton.setAttribute('aria-expanded', 'false');
       activeContentScopeResultIndex = -1;
       contentScopeSearch.setAttribute('aria-expanded', 'false');
@@ -8160,6 +9358,8 @@
       queueMicrotask(() => focusContentSettingsTarget(contentSettingsButton));
     }
     contentScopeMenu.classList.add('hidden');
+      contentScopeSearchSequence += 1;
+      clearTimeout(contentScopeSearchTimer);
     contentScopeButton.setAttribute('aria-expanded', 'false');
     activeContentScopeResultIndex = -1;
     contentScopeSearch.setAttribute('aria-expanded', 'false');
@@ -8171,13 +9371,45 @@
     closedHistoryVisibleLimit += 10;
     renderClosedHistory(closedHistoryBooks);
   });
+  function stopHomeSpeculativeWork({ showMessage = false } = {}) {
+    flushCardEditorRecovery();
+    cancelEditorBackgroundWork();
+    contentScopeSearchSequence += 1;
+    clearTimeout(contentScopeSearchTimer);
+    void cancelActiveContentSearch({ showMessage });
+  }
+
+  function stopRuntimeBackgroundWork() {
+    runtimePaused = true;
+    runtimeGeneration += 1;
+    searchSequence += 1;
+    clearTimeout(debounceTimer);
+    closedHistoryRefreshPending = null;
+    pluginInstalledSyncPending = null;
+    stopClosedBooksMonitor();
+    stopPluginImageWork();
+    // Non-stream SDK calls may already be running, but no queued request or
+    // follow-on tree/metadata chain may start after this point.
+    for (const entry of libraryMetadataQueue.splice(0)) entry.resolve(null);
+    libraryTreePromise = null;
+  }
+
+  function resumeRuntimeBackgroundWork() {
+    runtimePaused = false;
+    resumePluginImageWork();
+    pumpBookMetadataQueue();
+  }
+
   refreshClosedHistoryButton.addEventListener('click', () => void loadClosedHistory({ force: true, resetExpansion: true }));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      stopClosedBooksMonitor();
+      stopHomeSpeculativeWork();
+      stopRuntimeBackgroundWork();
       return;
     }
     if (!pluginSuspended) {
+      resumeRuntimeBackgroundWork();
+      void resumeContentSearchPresentation();
       void loadClosedHistory();
       startClosedBooksMonitor();
       const active = document.activeElement;
@@ -8186,12 +9418,17 @@
     }
   });
   window.addEventListener('pageshow', () => {
-    if (!pluginSuspended) void loadClosedHistory();
+    if (!pluginSuspended) {
+      resumeRuntimeBackgroundWork();
+      void resumeContentSearchPresentation();
+      void loadClosedHistory();
+      startClosedBooksMonitor();
+    }
   });
   window.addEventListener('pagehide', () => {
     if (activationFocusTimer) { clearInterval(activationFocusTimer); activationFocusTimer = null; }
-    stopClosedBooksMonitor();
-    void cancelActiveContentSearch();
+    stopHomeSpeculativeWork();
+    stopRuntimeBackgroundWork();
   });
 
   let activationFocusTimer = null;
@@ -8275,46 +9512,40 @@
     }
   });
 
-  window.Otzaria.on('plugin.boot', async (payload) => {
-    focusBookSearchOnActivation({ force: true });
-    libraryTreeCache = null;
-    libraryTreePromise = null;
+  window.Otzaria.on('plugin.boot', (payload) => {
     pluginSuspended = false;
-    grantedPermissions = new Set(Array.isArray(payload?.permissions) ? payload.permissions.map(String) : []);
+    runtimePaused = false;
+    window.HomeDiagnostics?.attachSdk?.();
+    contentSearchHostVersion = String(payload?.app?.version || '');
+    focusBookSearchOnActivation({ force: true });
     applyTheme(payload?.theme);
     applyHostLanguage(payload?.app?.language || 'he', payload?.app?.textDirection || 'rtl');
-    await syncGrantedPermissions(payload?.permissions);
-    // Make the host's native '+' / "כרטיסייה חדשה" button open or focus
-    // the home-page plugin. Registration is global in Otzaria, so this works
-    // even when the current WebView is later suspended/disposed.
-    try {
-      await window.Otzaria.call('plugin.setNewTabPage', { enabled: true });
-    } catch (error) {
-      console.warn('[home-page] Could not register as the native new-tab page', error);
+    // Independent local content must not wait for permission RPCs, navigation
+    // registration, the store network, or unopened advanced search panels.
+    if (!cardsLoadPromise) {
+      cardsLoadPromise = loadCards();
+      loadCardEditorDrafts();
     }
-    initializeInstalledPluginShortcutsOnce({ allowNetwork: !grantedPermissions.size || grantedPermissions.has('network.access') });
-    cardsLoadPromise = loadCards();
     void cardsLoadPromise;
-    loadCardEditorDrafts();
     void loadClosedHistory({ force: true, resetExpansion: true });
     startClosedBooksMonitor();
-    await loadContentSearchOptions();
-    await Promise.all([
-      loadContentSearchSettings(),
-      loadContentSearchHistory(),
-      loadReferenceFinderSettings()
-    ]);
-    focusBookSearchOnActivation();
+    void ensureReferenceFinderSettings();
+    void syncGrantedPermissions(payload?.permissions).then(() => {
+      initializeInstalledPluginShortcutsOnce({ allowNetwork: grantedPermissions.has('network.access') });
+    });
+    void Promise.resolve().then(() => window.Otzaria.call('plugin.setNewTabPage', { enabled: true })).catch((error) => {
+      console.warn('[home-page] Could not register as the native new-tab page', error);
+    });
   });
 
   window.Otzaria.on('plugin.page_opened', (data) => {
     if (data?.openedBy === 'study-links') void receiveStudyLinksTransfer(data);
-    libraryTreeCache = null;
-    libraryTreePromise = null;
     pluginSuspended = false;
+    resumeRuntimeBackgroundWork();
+    void resumeContentSearchPresentation();
     // Do not reload plugin shortcuts here. page_opened can target an already-live
     // WebView and rebuilding the icon nodes would make them flash on activation.
-    initializeInstalledPluginShortcutsOnce({ allowNetwork: !grantedPermissions.size || grantedPermissions.has('network.access') });
+    initializeInstalledPluginShortcutsOnce({ allowNetwork: grantedPermissions.has('network.access') });
     void loadClosedHistory({ force: true, resetExpansion: true });
     startClosedBooksMonitor();
     focusBookSearchOnActivation();
@@ -8326,17 +9557,19 @@
     }
     if (activationFocusTimer) { clearInterval(activationFocusTimer); activationFocusTimer = null; }
     if (cardEditor.open) stashCurrentCardDraft();
+    stopHomeSpeculativeWork({ showMessage: true });
     pluginSuspended = true;
-    stopClosedBooksMonitor();
+    stopRuntimeBackgroundWork();
     clearTimeout(debounceTimer);
     clearTimeout(cardSearchTimer);
     clearTimeout(cardSuggestionTimer);
     clearTimeout(contentScopeSearchTimer);
-    void cancelActiveContentSearch({ showMessage: true });
   });
 
   window.Otzaria.on('plugin.resumed', () => {
     pluginSuspended = false;
+    resumeRuntimeBackgroundWork();
+    void resumeContentSearchPresentation();
     if (pendingCardOpenResume) {
       // Do not cancel a card-open operation on resume. The open routine
       // verifies actual reader state and retries any book that is still missing.
@@ -8347,7 +9580,7 @@
     // and icon DOM nodes are preserved, so there is no visual refresh or blink.
     void syncGrantedPermissions().then(() =>
       syncInstalledPluginShortcutsIncrementally({
-        allowNetwork: !grantedPermissions.size || grantedPermissions.has('network.access')
+        allowNetwork: grantedPermissions.has('network.access')
       })
     );
     setTimeout(() => { void syncHostLanguage(); }, 60);
@@ -8358,7 +9591,9 @@
 
   window.Otzaria.on('plugin.permissions_changed', (payload) => {
     const permissions = Array.isArray(payload?.permissions) ? payload.permissions : [];
+    permissionsRevision += 1;
     grantedPermissions = new Set(permissions.map(String));
+    updatePluginImagePermission(grantedPermissions.has('network.access'));
     void syncInstalledPluginShortcutsIncrementally({
       allowNetwork: grantedPermissions.has('network.access')
     });

@@ -2373,3 +2373,7 @@ html[dir="ltr"] .content-search-scope {
 .content-extra-search-options { display: grid; gap: 0.45rem; }
 .content-regex-options { display: grid; gap: 0.35rem; padding-inline-start: 0.75rem; border-inline-start: 2px solid var(--color-outline-variant); }
 .content-regex-options .content-setting-help { margin: 0.2rem 0 0; }
+
+/* Paging keeps the result DOM bounded while preserving the existing RTL/LTR flow. */
+.content-search-pagination { display: flex; align-items: center; justify-content: center; gap: .75rem; flex-wrap: wrap; }
+#content-search-page-status { color: var(--text-muted, #68707b); font-size: .85rem; }

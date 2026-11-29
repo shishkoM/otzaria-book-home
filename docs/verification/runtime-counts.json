@@ -1,0 +1,68 @@
+{
+  "baselineCommit": "36b4cd48fafa9cf48dc720062e5d62acf658cb52",
+  "evidence": "Actual source functions with synthetic records and controlled clock. Counts only; no WebView, CPU, RSS or heap claims.",
+  "paths": [
+    {
+      "books": 1000,
+      "baseline": {
+        "pathRowsChecked": 1000,
+        "queryAndPathNormalizations": 3000,
+        "returned": 20
+      },
+      "current": {
+        "coldProjectionPathNormalizations": 1000,
+        "warmPathRowsChecked": 20,
+        "warmQueryAndPathNormalizations": 1,
+        "returned": 20
+      }
+    },
+    {
+      "books": 10000,
+      "baseline": {
+        "pathRowsChecked": 10000,
+        "queryAndPathNormalizations": 30000,
+        "returned": 20
+      },
+      "current": {
+        "coldProjectionPathNormalizations": 10000,
+        "warmPathRowsChecked": 20,
+        "warmQueryAndPathNormalizations": 1,
+        "returned": 20
+      }
+    },
+    {
+      "books": 50000,
+      "baseline": {
+        "pathRowsChecked": 50000,
+        "queryAndPathNormalizations": 150000,
+        "returned": 20
+      },
+      "current": {
+        "coldProjectionPathNormalizations": 50000,
+        "warmPathRowsChecked": 20,
+        "warmQueryAndPathNormalizations": 1,
+        "returned": 20
+      }
+    }
+  ],
+  "monitor": {
+    "baseline": {
+      "visibleTwoMinutesReaderCalls": 80,
+      "hiddenTwoMinutesReaderCalls": 0
+    },
+    "current": {
+      "visibleTwoMinutesReaderCalls": 10,
+      "hiddenTwoMinutesReaderCalls": 0
+    }
+  },
+  "monitorRestart": {
+    "baseline": {
+      "timersAfter100RestartsDuringRpc": 2,
+      "timersAfterStop": 1
+    },
+    "current": {
+      "timersAfter100RestartsDuringRpc": 1,
+      "timersAfterStop": 0
+    }
+  }
+}

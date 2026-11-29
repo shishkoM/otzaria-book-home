@@ -190,8 +190,8 @@
                 <fieldset id="content-engine-fieldset" class="content-expert-fieldset">
                   <legend>אפשרויות מנוע</legend>
                   <div class="content-expert-grid">
-                    <label>מספר תוצאות מרבי
-                      <input id="content-limit" type="number" min="1" max="500" value="100">
+                    <label>תוצאות בעמוד
+                      <input id="content-limit" type="number" min="1" max="200" value="100">
                     </label>
                     <label class="content-scope-check"><input id="content-book-counts" type="checkbox"> בקש ספירה לפי ספר</label>
                   </div>
@@ -207,7 +207,11 @@
                 <div id="content-book-counts-list" class="content-search-book-counts-list"></div>
               </details>
               <div id="content-search-results" class="content-search-results hidden" role="listbox" aria-label="תוצאות חיפוש בתוכן"></div>
-              <button id="content-search-load-more" class="secondary compact hidden" type="button">טען תוצאות נוספות</button>
+              <nav class="content-search-pagination" aria-label="דפדוף בתוצאות חיפוש">
+                <button id="content-search-previous" class="secondary compact hidden" type="button">העמוד הקודם</button>
+                <span id="content-search-page-status" role="status" aria-live="polite"></span>
+                <button id="content-search-load-more" class="secondary compact hidden" type="button">העמוד הבא</button>
+              </nav>
             </form>
           </div>
         </section>
@@ -492,6 +496,7 @@
       })();
     </script>
     <script src="assets/plugin-icons.js"></script>
+    <script src="diagnostics.js"></script>
     <script src="i18n.js"></script>
     <script src="script.js"></script>
   </body>

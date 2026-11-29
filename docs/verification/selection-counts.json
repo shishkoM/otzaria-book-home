@@ -1,0 +1,28 @@
+{
+  "kind": "deterministic-operation-counts; not CPU or RAM measurements",
+  "baselineCommit": "36b4cd48fafa9cf48dc720062e5d62acf658cb52",
+  "before": {
+    "total": 200,
+    "chunkSize": 20,
+    "construction": {
+      "optionsReturnedByQueries": 1100,
+      "optionAttributeWrites": 2200
+    },
+    "arrow": {
+      "optionsReturnedByQueries": 400,
+      "optionAttributeWrites": 400
+    }
+  },
+  "after": {
+    "total": 200,
+    "chunkSize": 20,
+    "construction": {
+      "optionsReturnedByQueries": 20,
+      "optionAttributeWrites": 400
+    },
+    "arrow": {
+      "optionsReturnedByQueries": 0,
+      "optionAttributeWrites": 2
+    }
+  }
+}

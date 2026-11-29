@@ -1,0 +1,19 @@
+{
+  "platform": "linux",
+  "tests": [
+    "Nested attributes translated; book snippets, preview, queries and names preserved",
+    "Dynamic source replacement, mixed Hebrew messages and language restoration; no self-observation loop",
+    "50 English create/remove cycles: all 50 translated subtree roots collected after explicit GC",
+    "Diagnostics are opt-in, bound samples, preserve iterator cancellation, omit payloads and restore wrappers"
+  ],
+  "host": "Chromium with an SDK double; not Otzaria/WebView2",
+  "browser": "152.0.7977.0",
+  "retention": {
+    "cycles": 50,
+    "translatedRowsPerCycle": 100,
+    "weaklyTrackedRoots": 50,
+    "retainedAfterGc": 0,
+    "baselineJsHeapBytes": 2043896,
+    "afterJsHeapBytes": 2222108
+  }
+}
