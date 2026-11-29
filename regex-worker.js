@@ -2,6 +2,7 @@
  * No regular expression supplied by a user executes on the UI thread. */
 'use strict';
 
+function installRegexWorker(scope) {
 let matcher = null;
 
 function advanceStringIndex(text, index) {
@@ -42,7 +43,7 @@ function scanText(text, limit) {
   return { matches, truncated: false };
 }
 
-self.onmessage = ({ data }) => {
+scope.onmessage = ({ data }) => {
   const { id, type } = data || {};
   try {
     let result;
@@ -61,8 +62,16 @@ self.onmessage = ({ data }) => {
         if (match) result.push({ index, match: match[0].slice(0, 120) });
       }
     } else throw new Error('Unknown Regex worker operation');
-    self.postMessage({ id, result });
+    scope.postMessage({ id, result });
   } catch (error) {
-    self.postMessage({ id, error: String(error?.message || error) });
+    scope.postMessage({ id, error: String(error?.message || error) });
   }
 };
+
+}
+
+// Windows Otzaria loads the UI from an opaque file:// origin. A classic
+// script can be loaded locally, but a separate file:// Worker cannot. Export
+// only this trusted, self-contained program; user input travels in messages.
+if (typeof document === 'undefined') installRegexWorker(self);
+else globalThis.HomeRegexWorkerSource = `(${installRegexWorker.toString()})(self);`;

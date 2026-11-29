@@ -353,3 +353,50 @@ test('closed advanced/count panels build no rows; unchanged words retain edited 
  details.open=true;await toggled;
  assert.equal(h.w.document.querySelectorAll('.content-search-book-count-row').length,1);
 });
+
+
+test('library-wide Hebrew Regex uses native index, preserves zero results and omits incompatible settings', async t => {
+ const h=setup(t,{'search.query':payload=>({[Symbol.asyncIterator]:async function*(){
+  yield {results:[],total:0,limit:payload.limit,offset:payload.offset};
+ }})});
+ h.w.document.getElementById('content-regex-enabled').checked=true;
+ h.query('/שלו[םמ]/'); await h.api.runContentSearch();
+ const queries=h.calls.filter(c=>c.method==='search.query');
+ assert.equal(queries.length,1); assert.equal(queries[0].payload.query,'/שלו[םמ]/');
+ assert.equal(queries[0].payload.regex,true); assert.equal(queries[0].payload.mode,'exact');
+ assert.equal(queries[0].payload.order,'catalogue'); assert.ok(!('grouping' in queries[0].payload));
+ assert.match(h.w.document.getElementById('content-search-status').textContent,/לא נמצאו/);
+});
+
+test('native Regex results render and paginate without local Worker', async t => {
+ const h=setup(t); h.w.document.getElementById('content-regex-enabled').checked=true;
+ h.query('שלום.*'); await h.api.runContentSearch();
+ assert.equal(h.api.state.operation.pageResults.length,100);
+ assert.equal(h.calls.filter(c=>c.method==='search.query')[0].payload.regex,true);
+ await h.api.navigateContentSearchPage(1);
+ assert.equal(h.calls.filter(c=>c.method==='search.query').at(-1).payload.offset,100);
+});
+
+test('SDK wrapped chunks are rendered; malformed chunks fail visibly', async t => {
+ let malformed=false;
+ const h=setup(t,{'search.query':payload=>({[Symbol.asyncIterator]:async function*(){
+  yield malformed ? {unexpected:true} : {success:true,data:{results:[result(1)],total:1,limit:payload.limit,offset:0}};
+ }})});
+ h.query('שלום'); await h.api.runContentSearch();
+ assert.equal(h.api.state.operation.pageResults.length,1);
+ malformed=true; h.query('תורה'); await h.api.runContentSearch();
+ assert.match(h.w.document.getElementById('content-search-status').textContent,/החיפוש נכשל/);
+});
+
+test('file origin Worker uses a same-origin blob and revokes it on cancellation', async t => {
+ const h=setup(t); const w=h.w; let received,revoked=0,terminated=0;
+ Object.defineProperty(w.document,'baseURI',{value:'file:///C:/plugins/book-home/index.html'});
+ w.eval(require('node:fs').readFileSync(require('node:path').join(__dirname,'..','regex-worker.js'),'utf8'));
+ w.URL.createObjectURL=blob=>{assert.ok(blob instanceof w.Blob);return 'blob:null/test';};
+ w.URL.revokeObjectURL=url=>{assert.equal(url,'blob:null/test');revoked++;};
+ w.Worker=class{constructor(url){received=url;} postMessage(message){queueMicrotask(()=>this.onmessage({data:{id:message.id,result:true}}));} terminate(){terminated++;}};
+ const op=h.api.newContentSearchOperation('שלום');
+ const owner=h.api.createRegexSearchWorker('שלום',false,op.sequence);
+ await owner.ready; assert.equal(received,'blob:null/test');
+ owner.cancel(); assert.equal(revoked,1); assert.equal(terminated,1);
+});

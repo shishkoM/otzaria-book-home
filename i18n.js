@@ -134,6 +134,18 @@
 
   Object.assign(EN, {
     'תוצאות בעמוד': 'Results per page',
+    "מצב החיפוש": "Search state",
+    "Regex פעיל": "Regex active",
+    "חיפוש Regex": "Regex search",
+    "חיפוש מתקדם": "Advanced search",
+    "חיפוש מקורב": "Fuzzy search",
+    "חיפוש מדויק": "Exact search",
+    "סינון פעיל": "Filters active",
+    "ללא סדר מילים": "Any word order",
+    "חיפוש רגיל ללא סינון": "Plain search without filters",
+    "Regex במנוע של אוצריא": "Regex in Otzaria’s engine",
+    "לא נמצאו תוצאות בהיקף שנבחר. אפשר לנסות חיפוש רגיל ללא סינון.": "No results in the selected scope. Try plain search without filters.",
+    "בחיפוש בספרייה התוסף מעדיף את מנוע Regex של אוצריא כשהביטוי מתאים לו. אחרת הוא משתמש ב־Worker מקומי; חיפוש במועמדי האינדקס מסומן כחלקי.": "For library-wide search the plugin prefers Otzaria’s Regex engine when compatible. Otherwise it uses a local worker; indexed-candidate searches are labelled partial.",
     'חיפוש Regex הופסק:': 'Regex search stopped:',
     'הביטוי חרג ממגבלת זמן החישוב': 'The expression exceeded its computation time limit',
     'חיפוש Regex אינו זמין בתצוגה זו': 'Regex search is unavailable in this view',

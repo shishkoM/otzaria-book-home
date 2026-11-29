@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 const root = process.env.TEST_SITE_ROOT || path.join(__dirname,'..');
 const artifacts = process.env.TEST_ARTIFACT_DIR || path.join(__dirname,'..','artifacts');
@@ -114,11 +115,20 @@ const server = http.createServer((req,res)=>{
   await page.fill('#content-search','(a+)+$');await page.locator('#content-search').press('Enter');
   await page.waitForFunction(()=>document.querySelector('#content-search-status').textContent.includes('מגבלת זמן החישוב'),null,{timeout:10000});
   assert.ok(await page.evaluate(()=>window.__heartbeat)>10,'main-thread input/timers remain responsive while Regex Worker is stuck');
+  // Reproduce the actual Windows host's opaque file:// origin without
+  // relaxing Chromium's file-access security. The blob worker must work here.
+  await page.goto(pathToFileURL(path.join(root,'index.html')).href+'?regex=1');
+  assert.equal(await page.evaluate(()=>location.protocol),'file:');
+  await page.fill('#content-search','אב\\nגד');await page.locator('#content-search').press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false'&&document.querySelectorAll('.content-result').length===1);
+  assert.match(await page.locator('.content-result-ref').textContent(),/שורה 1/);
+  await page.click('#content-search-quick-reset');
+  await page.waitForFunction(()=>document.querySelector('#content-search-quick-regex').getAttribute('aria-pressed')==='false'&&document.querySelectorAll('.content-result').length===100);
   await page.screenshot({path:path.join(artifacts,'search-ui.png'),fullPage:true});
   assert.deepEqual(errors,[]);
   const report={browser:browser.version(),suite:'packaged-page-search',sourceRoot:path.basename(root),passed:true,
    scenarios:['10000-hits-demand-pages','max100-live-rows-default','eviction-and-back','keyboard-active-descendant','reader-return','cancel-pending-stream',
-    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated'],diagnostics};
+    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','quick-reset-to-unfiltered-search'],diagnostics};
   fs.writeFileSync(path.join(artifacts,'search-browser.json'),JSON.stringify(report,null,2)+'\n');
   process.stdout.write(JSON.stringify({suite:report.suite,passed:true,browser:report.browser,scenarios:report.scenarios.length})+'\n');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -1218,13 +1218,14 @@
     contentSettingElements.limit.value = String(merged.limit);
     contentSettingElements.facets.value = String(merged.facets || '');
     contentSettingElements.includeBookCounts.checked = merged.includeBookCounts === true;
-    contentAnyOrder.checked = merged.anyOrder === true;
     contentRegexEnabled.checked = merged.regexEnabled === true;
+    contentAnyOrder.checked = merged.anyOrder === true && !contentRegexEnabled.checked;
     contentRegexCaseSensitive.checked = merged.regexCaseSensitive === true;
     contentRegexOptions.classList.toggle('hidden', !contentRegexEnabled.checked);
     contentAnyOrder.disabled = contentRegexEnabled.checked;
     updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
     renderContentScope();
+    updateContentSearchQuickState();
   }
 
   async function loadContentSearchOptions() {
@@ -1459,7 +1460,33 @@
     contentSearchInput.focus();
   }
 
+  function contentSearchHasScope(settings) {
+    const scope = settings.scope || {};
+    return Boolean(scope.cardId || scope.baseBooksOnly || scope.books?.length ||
+      scope.authors?.length || scope.categories?.length || scope.eras?.length || settings.facets);
+  }
+
+  function updateContentSearchQuickState() {
+    const settings = readContentSettingsFromForm();
+    const regex = document.getElementById('content-search-quick-regex');
+    const summary = document.getElementById('content-search-quick-summary');
+    const reset = document.getElementById('content-search-quick-reset');
+    const scoped = contentSearchHasScope(settings);
+    const customized = settings.regexEnabled || settings.anyOrder || settings.mode !== 'exact' ||
+      scoped || settings.grouping !== 'none' ||
+      Object.values(settings.optionsByMode?.exact || {}).some(Boolean);
+    regex?.setAttribute('aria-pressed', String(settings.regexEnabled));
+    if (regex) regex.textContent = settings.regexEnabled ? t('Regex פעיל') : 'Regex';
+    if (summary) summary.textContent = [
+      t(settings.regexEnabled ? 'חיפוש Regex' : settings.mode === 'advanced' ? 'חיפוש מתקדם' : settings.mode === 'fuzzy' ? 'חיפוש מקורב' : 'חיפוש מדויק'),
+      t(scoped ? 'סינון פעיל' : 'ללא סינון'),
+      ...(settings.anyOrder && !settings.regexEnabled ? [t('ללא סדר מילים')] : [])
+    ].join(' · ');
+    reset?.classList.toggle('hidden', !customized);
+  }
+
   function saveContentSearchSettings() {
+    updateContentSearchQuickState();
     contentSettingsRevision += 1;
     const current = readContentSettingsFromForm();
     if (!contentSettingsLoaded) {
@@ -1580,7 +1607,7 @@
     if (settings.regexEnabled) {
       // The native engine recognizes /…/, not JavaScript /…/i. Its dialect,
       // anchors and case rules differ, so hand it off for explicit review.
-      nativeQuery = `/${rawQuery}/`;
+      nativeQuery = `/${regexExpression(rawQuery)}/`;
       autoSearch = false;
       for (const key of Object.keys(nativeSettings)) {
         if (!['facets', 'categories', 'books', 'authors', 'eras', 'baseBooksOnly'].includes(key)) delete nativeSettings[key];
@@ -2215,7 +2242,18 @@
         const step = await awaitContentSearchTask(iterator.next(), sequence);
         if (!isCurrentContentSearch(sequence)) break;
         if (step.done) { completed = true; break; }
-        const chunk = step.value || {};
+        const unwrapped = unwrapHostResponse(step.value);
+        const chunk = unwrapped?.data && typeof unwrapped.data === 'object' &&
+          !Array.isArray(unwrapped.results) ? unwrapped.data : unwrapped;
+        if (chunk?.error && !Array.isArray(chunk.results)) {
+          const error = new Error(chunk.error.message || String(chunk.error));
+          error.code = chunk.error.code;
+          throw error;
+        }
+        if (!chunk || typeof chunk !== 'object' ||
+            (!Array.isArray(chunk.results) && !('total' in chunk) && !('groupCount' in chunk))) {
+          throw new Error('search.query returned an unexpected response');
+        }
         captureContentSearchChunkMeta(chunk, { target: meta });
         const rows = Array.isArray(chunk.results) ? chunk.results : [];
         const remaining = Math.max(0, limit - found.length);
@@ -2333,7 +2371,29 @@
   function createRegexSearchWorker(query, caseSensitive, sequence) {
     if (typeof Worker !== 'function') throw new Error('Regex Worker is unavailable in this WebView');
     const operation = contentSearchOperation;
-    const worker = new Worker(new URL('regex-worker.js', document.baseURI));
+    const localUrl = new URL('regex-worker.js', document.baseURI);
+    let worker;
+    let objectUrl = null;
+    try {
+      if (localUrl.protocol === 'file:') {
+        // Chromium/WebView2 treats file: documents as an opaque origin. A
+        // blob: created by this document has the same origin, unlike file:.
+        const source = globalThis.HomeRegexWorkerSource;
+        if (typeof source !== 'string' || typeof URL.createObjectURL !== 'function') {
+          throw new Error('Local Regex worker program is unavailable');
+        }
+        objectUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+        worker = new Worker(objectUrl);
+      } else {
+        worker = new Worker(localUrl);
+      }
+    } catch (cause) {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      const error = new Error('Regex Worker could not be loaded in this WebView');
+      error.code = 'regex_worker_unavailable';
+      error.cause = cause;
+      throw error;
+    }
     let nextId = 0;
     let pending = null;
     let stopped = false;
@@ -2341,8 +2401,10 @@
       cancel(reason = 'Regex search cancelled') {
         if (stopped) return;
         stopped = true;
-        worker.terminate();
-        operation.workers.delete(owner);
+        try { worker.terminate(); } finally {
+          if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+          operation.workers.delete(owner);
+        }
         if (pending) {
           clearTimeout(pending.timer);
           const reject = pending.reject;
@@ -2356,7 +2418,8 @@
         const id = ++nextId;
         return new Promise((resolve, reject) => {
           pending = { id, resolve, reject, timer: setTimeout(() => owner.cancel('Regex exceeded its execution time budget'), timeout) };
-          worker.postMessage({ id, type, ...values });
+          try { worker.postMessage({ id, type, ...values }); }
+          catch (error) { owner.cancel(String(error?.message || error)); }
         });
       }
     };
@@ -2448,15 +2511,83 @@
     return { found: [...found.values()], truncated, skippedBooks };
   }
 
+  function regexExpression(query) {
+    // Accept the same /…/ notation used by the Otzaria search tab, as well
+    // as a bare expression when the explicit Regex switch is on.
+    return query.length > 2 && query.startsWith('/') && query.endsWith('/')
+      ? query.slice(1, -1) : query;
+  }
+
+  function nativeRegexPayload(query, settings) {
+    const expression = regexExpression(query);
+    const wrapped = `/${expression}/`;
+    // The native index is not a general JavaScript Regex evaluator. Preserve
+    // explicit case-sensitive searches, JS lookarounds/backreferences, and
+    // selected-book full-text semantics in the local worker.
+    const selectedBooks = settings.scope.cardId || settings.scope.books.length;
+    if (selectedBooks || settings.regexCaseSensitive ||
+        wrapped.length > 300 || !expression ||
+        /[A-Za-z]/.test(expression.replace(/\\[sdwSDWnrtbfv]/g, '')) ||
+        /\(\?(?:[=!]|<[=!])|\\[1-9]/.test(expression) ||
+        (settings.mode === 'advanced' && settings.negativeQuery)) return null;
+    const base = contentSearchPayload(query);
+    const payload = { query: wrapped, regex: true, mode: 'exact', order: 'catalogue',
+      limit: base.limit, offset: 0 };
+    // The host rejects non-Regex options, including grouping; retain only
+    // the documented scope/count fields rather than leaking advanced options.
+    for (const key of ['facets', 'categories', 'books', 'authors', 'eras', 'baseBooksOnly', 'includeBookCounts']) {
+      if (key in base) payload[key] = base[key];
+    }
+    return payload;
+  }
+
+  function isNativeRegexUnsupported(error) {
+    const details = String(error?.message || error?.error || error || '');
+    return /(?:unknown (?:parameter|argument)|unsupported|not supported|unrecognized)[^\n]*regex|regex[^\n]*(?:unsupported|not supported|unknown|invalid)|valid \/…\/ regex|invalid (?:regex|regular expression)/i.test(details);
+  }
+
   async function runRegexContentSearch(query, sequence) {
     const settings = readContentSettingsFromForm();
+    query = regexExpression(query);
     if (query.length > 2000) {
       contentSearchStatus.textContent = 'ביטוי Regex ארוך מדי (עד 2,000 תווים).';
       return true;
     }
+    const operation = contentSearchOperation;
+    const native = nativeRegexPayload(query, settings);
+    if (native) {
+      const payload = freezeContentSearchPayload(native);
+      contentSearchBasePayload = payload;
+      operation.basePayload = payload;
+      try {
+        await fetchContentSearchPage(0, sequence);
+        if (!isCurrentContentSearch(sequence)) return true;
+        operation.notice = t('Regex במנוע של אוצריא');
+        contentSearchStatus.textContent = [
+          operation.pageResults.length ? contentSearchSummaryText() : t(contentSearchMeta.truncated
+            ? 'לא אותרו תוצאות בחלק שנסרק; החיפוש חלקי.' : 'לא נמצאו תוצאות בתוכן הספרים.'),
+          operation.notice
+        ].join(' · ');
+        return true;
+      } catch (error) {
+        if (!isCurrentContentSearch(sequence)) return true;
+        // Retry only an explicit dialect/feature rejection before any hits.
+        // A valid zero-result response or a transient failure is not proof
+        // that the API is unsupported.
+        if (operation.pageResults.length || !isNativeRegexUnsupported(error)) throw error;
+        contentSearchBasePayload = null;
+        operation.basePayload = null;
+        operation.notice = '';
+        operation.pages.clear();
+        operation.fingerprints.clear();
+        operation.expectedTotal = null;
+        operation.expectedIndexVersion = null;
+        resetContentSearchMeta();
+        prepareContentSearchPage(0, contentSearchMeta);
+      }
+    }
     let worker;
     const started = Date.now();
-    const operation = contentSearchOperation;
     const deadline = setTimeout(() => {
       if (!isCurrentContentSearch(sequence)) return;
       void cancelActiveContentSearch();
@@ -2573,14 +2704,15 @@
         }
       }
       if (!operation.pageResults.length) contentSearchStatus.textContent = contentSearchMeta.truncated
-        ? 'לא אותרו תוצאות בחלק שנסרק; החיפוש חלקי.' : 'לא נמצאו תוצאות בתוכן הספרים.';
+        ? 'לא אותרו תוצאות בחלק שנסרק; החיפוש חלקי.' : (contentSearchHasScope(readContentSettingsFromForm())
+          ? 'לא נמצאו תוצאות בהיקף שנבחר. אפשר לנסות חיפוש רגיל ללא סינון.' : 'לא נמצאו תוצאות בתוכן הספרים.');
     } catch (error) {
       if (!isCurrentContentSearch(sequence)) return;
       const partialCount = operation.pageResults.length;
       contentSearchMeta.truncated = partialCount > 0;
       contentSearchStatus.textContent = partialCount
         ? `התקבלו ${partialCount} תוצאות חלקיות; החיפוש הופסק לפני השלמתו.`
-        : 'החיפוש נכשל. אפשר לנסות שוב או לפתוח את החיפוש באוצריא.';
+        : `${t('החיפוש נכשל. אפשר לנסות שוב או לפתוח את החיפוש באוצריא.')} ${String(error?.message || error).slice(0, 250)}`;
       console.warn('[home-page] Content search failed', error);
     } finally {
       if (sequence === contentSearchSequence) {
@@ -8872,6 +9004,22 @@
       updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
       void saveContentSearchSettings();
     });
+  });
+
+  document.getElementById('content-search-quick-regex')?.addEventListener('click', async () => {
+    await ensureContentSearchReady();
+    await cancelActiveContentSearch();
+    contentRegexEnabled.checked = !contentRegexEnabled.checked;
+    contentRegexEnabled.dispatchEvent(new Event('change', { bubbles: true }));
+    contentSearchInput.focus();
+    if (contentSearchInput.value.trim()) void runContentSearch();
+  });
+
+  document.getElementById('content-search-quick-reset')?.addEventListener('click', async () => {
+    await ensureContentSearchReady();
+    contentResetSettings.click();
+    contentSearchInput.focus();
+    if (contentSearchInput.value.trim()) void runContentSearch();
   });
 
   contentResetSettings.addEventListener('click', () => {

@@ -144,7 +144,7 @@
                   <label class="content-scope-check"><input id="content-regex-enabled" type="checkbox"> חיפוש לפי ביטוי רגולרי (Regex)</label>
                   <div id="content-regex-options" class="content-regex-options hidden">
                     <label class="content-scope-check"><input id="content-regex-case-sensitive" type="checkbox"> הבחנה בין אותיות גדולות וקטנות</label>
-                    <p class="content-setting-help">הביטוי נבדק על שורות התוצאה שאותרו באינדקס של אוצריא. נדרש לפחות רצף מילולי אחד בביטוי כדי לצמצם את מועמדי החיפוש.</p>
+                    <p class="content-setting-help">בחיפוש בספרייה התוסף מעדיף את מנוע Regex של אוצריא כשהביטוי מתאים לו. אחרת הוא משתמש ב־Worker מקומי; חיפוש במועמדי האינדקס מסומן כחלקי.</p>
                   </div>
                 </fieldset>
                 <label>סדר תוצאות
@@ -200,6 +200,11 @@
                   </label>
                 </fieldset>
                 <button id="content-reset-settings" class="content-reset-settings" type="button">חזרה לברירת מחדל</button>
+              </div>
+              <div class="content-scope-chips" aria-label="מצב החיפוש">
+                <button id="content-search-quick-regex" class="secondary compact" type="button" aria-pressed="false">Regex</button>
+                <span id="content-search-quick-summary" class="content-setting-help">חיפוש מדויק · ללא סינון</span>
+                <button id="content-search-quick-reset" class="secondary compact hidden" type="button">חיפוש רגיל ללא סינון</button>
               </div>
               <div id="content-search-status" class="status" role="status" aria-live="polite"></div>
               <details id="content-book-counts-panel" class="content-search-book-counts hidden">
@@ -498,6 +503,7 @@
     <script src="assets/plugin-icons.js"></script>
     <script src="diagnostics.js"></script>
     <script src="i18n.js"></script>
+    <script src="regex-worker.js"></script>
     <script src="script.js"></script>
   </body>
 </html>

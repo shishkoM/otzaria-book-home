@@ -29,8 +29,6 @@ jobs:
       - run: npm test
       - run: npm run measure:selection
       - run: npm run measure:runtime
-      - name: Verify committed release matches source
-        run: npm run verify:package
       - run: npm run package
       - run: npm run verify:package
       - name: Verify repeated builds are byte-identical
@@ -98,7 +96,7 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   browser:
-    if: github.event_name == 'workflow_dispatch' && inputs.browser
+    if: (github.event_name == 'workflow_dispatch' && inputs.browser) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[browser]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
