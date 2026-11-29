@@ -11,15 +11,20 @@ Source issue: [Y-PLONI's performance review](https://github.com/shishkoM/otzaria
 - `HomeDiagnostics`: opt-in in-memory aggregates without book/query/user content. Detailed scope and measurement limits are in [performance.md](performance.md).
 - GitHub Actions runs syntax, regression, operation-count and reproducible-package checks; the dedicated browser job is available through manual dispatch.
 
-## Recorded isolated checks (2026-11-29)
+## Release verification (2026-11-29)
 
-- Eleven i18n/diagnostics/package tests passed under Node 24.22.3, including jsdom mutation behavior. These are small production-code regression tests, not live host measurements.
-- The dedicated suite passed in Linux Chromium 152.0.7977.0. All 50 tracked translated subtree roots were collected after 50 create/remove cycles of 100 rows each. Before/after heap snapshots had zero nodes marked detached (`detachedness: 2`); both had 41 attached native nodes. [Recorded browser report](verification/i18n-browser.json).
-- JS heap in that instrumented test was 2,043,896 bytes before and 2,222,108 bytes after. This includes the debugger and test driver; it is not evidence of reduced total RAM. The direct lifetime assertion establishes that the removed translated roots were released.
+The release is **0.1.6**, built from runtime source at commit [`8e67940`](https://github.com/shishkoM/otzaria-book-home/commit/8e67940071819445b1f958f252daff01b785b4d1). The archive contains 16 runtime files and is 147,587 bytes. SHA-256: `b3b0131b6688e0eb87fbbac2393044df08126e53959a0642e66dbd814d1c21e9`. The archive was verified against the working source and a second build was byte-identical in the same Python/zlib environment. [Release record](verification/release-0.1.6.json).
+
+- All **78 regression tests passed** under Node 24.22.3, with no failed, cancelled or skipped tests. These exercise production code with controlled SDK/DOM doubles, including jsdom mutation behavior; they are not live host measurements.
+- All **four browser suites passed on files extracted from this exact archive**, using Linux Chromium 152.0.7977.0 and SDK doubles. The aggregate report records the archive hash. [Packaged-suite results](verification/package-browser.json).
+- All 50 tracked translated subtree roots were collected after 50 create/remove cycles of 100 rows each. [Recorded browser report](verification/i18n-browser.json).
+- JS heap in that instrumented test was 2,047,540 bytes before and 2,225,752 bytes after. This includes the debugger and test driver; it is not evidence of reduced total RAM. The direct lifetime assertion establishes that the removed translated roots were released.
 - The small selection comparison recorded 2,200→400 construction attribute writes and 400→2 writes for ArrowDown. [Recorded operation counts](verification/selection-counts.json).
 - The runtime comparison recorded 80→10 reader-state calls in two controlled-clock idle minutes, 2→1 pending timers after 100 restarts during a delayed RPC, and 1→0 timers remaining after stop. In the 50,000-book broad-path fixture, warm rows checked fell 50,000→20 and normalizations 150,000→1; the new cold projection separately normalizes 50,000 paths once. [Recorded operation counts](verification/runtime-counts.json).
 - The editor Chromium fixture passed with 200 books and 100 rules: no eager TOC requests, no checkbox matrix in the closed panel, stable unaffected rows, preserved rule membership on reorder, and one snapshot/write after a burst of 20 input events.
-- Runtime Chromium integration passed early/stable title results and exact identity opening, cancellation, four concurrent image probes, suspend abort/resume and negative catalog caching. The runtime unit suite contains 16 cases, including the external-book-identity regression. Use the combined `npm test` summary for the final total because integration adds further boundary cases.
+- Runtime Chromium integration passed early/stable title results and exact identity opening, cancellation, four concurrent image probes, suspend abort/resume and negative catalog caching. The 21 runtime regression cases also cover external-book identity, initialization ownership during suspension and catalog retry cooldowns.
+- Search Chromium integration passed 11 scenarios: demand-driven pages for a 10,000-hit fixture, bounded live rows, cache eviction/back navigation, keyboard selection, reader return, cancellation during a pending stream, native handoff, the actual local Regex Worker, matches across retrieval chunks, line/opening identity and termination of a pathological Regex while the UI remained responsive. [Search browser report](verification/search-browser.json).
+- Syntax checks and the two operation-count comparisons passed. No timing/RAM improvement is inferred from synthetic SDK latency or operation counts.
 - Live Otzaria installation, offline use, the minimum host, Windows/WebView2, actual host/WebView process memory, and input/render timing targets require the reference-machine protocol. They were not simulated as passed.
 
 ## Task map

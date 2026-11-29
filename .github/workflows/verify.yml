@@ -29,6 +29,8 @@ jobs:
       - run: npm test
       - run: npm run measure:selection
       - run: npm run measure:runtime
+      - name: Verify committed release matches source
+        run: npm run verify:package
       - run: npm run package
       - run: npm run verify:package
       - name: Verify repeated builds are byte-identical

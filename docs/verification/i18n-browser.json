@@ -13,7 +13,7 @@
     "translatedRowsPerCycle": 100,
     "weaklyTrackedRoots": 50,
     "retainedAfterGc": 0,
-    "baselineJsHeapBytes": 2043896,
-    "afterJsHeapBytes": 2222108
+    "baselineJsHeapBytes": 2047540,
+    "afterJsHeapBytes": 2225752
   }
 }

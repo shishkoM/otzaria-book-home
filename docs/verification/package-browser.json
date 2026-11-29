@@ -1,0 +1,31 @@
+{
+  "kind": "browser integration with SDK doubles; not live Otzaria",
+  "package": "book-home-0.1.6.otzplugin",
+  "suites": [
+    {
+      "name": "browser.cjs",
+      "passed": true,
+      "exitCode": 0,
+      "signal": null
+    },
+    {
+      "name": "editor-browser.cjs",
+      "passed": true,
+      "exitCode": 0,
+      "signal": null
+    },
+    {
+      "name": "runtime.browser.cjs",
+      "passed": true,
+      "exitCode": 0,
+      "signal": null
+    },
+    {
+      "name": "search.browser.cjs",
+      "passed": true,
+      "exitCode": 0,
+      "signal": null
+    }
+  ],
+  "packageSha256": "b3b0131b6688e0eb87fbbac2393044df08126e53959a0642e66dbd814d1c21e9"
+}

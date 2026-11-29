@@ -1,0 +1,233 @@
+{
+  "browser": "152.0.7977.0",
+  "suite": "packaged-page-search",
+  "sourceRoot": "book-home-browser-package-KAE39T",
+  "passed": true,
+  "scenarios": [
+    "10000-hits-demand-pages",
+    "max100-live-rows-default",
+    "eviction-and-back",
+    "keyboard-active-descendant",
+    "reader-return",
+    "cancel-pending-stream",
+    "native-handoff-contract",
+    "local-regex-worker",
+    "cross-retrieval-boundary",
+    "line-index-and-opening",
+    "catastrophic-regex-terminated"
+  ],
+  "diagnostics": {
+    "schemaVersion": 1,
+    "enabled": true,
+    "elapsedMs": 1899.5,
+    "counters": {},
+    "gauges": {
+      "search.renderQueue": 0,
+      "search.results": 100,
+      "search.cachedPages": 3
+    },
+    "timings": {
+      "sdk.search.getOptions": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0.3000000002793968,
+        "p50Ms": 0.3000000002793968,
+        "p95Ms": 0.3000000002793968,
+        "maxMs": 0.3000000002793968
+      },
+      "sdk.storage.get": {
+        "count": 4,
+        "recentSamples": 4,
+        "meanMs": 0.30000000016298145,
+        "p50Ms": 0.10000000009313226,
+        "p95Ms": 0.7000000001862645,
+        "maxMs": 0.7000000001862645
+      },
+      "input.event": {
+        "count": 90,
+        "recentSamples": 90,
+        "meanMs": 18.666666666666668,
+        "p50Ms": 16,
+        "p95Ms": 24,
+        "maxMs": 32
+      },
+      "sdk.storage.set": {
+        "count": 3,
+        "recentSamples": 3,
+        "meanMs": 0.2333333333954215,
+        "p50Ms": 0.20000000018626451,
+        "p95Ms": 0.5,
+        "maxMs": 0.5
+      },
+      "sdk.search.query.first": {
+        "count": 8,
+        "recentSamples": 8,
+        "meanMs": 0.7749999999650754,
+        "p50Ms": 0,
+        "p95Ms": 5.699999999720603,
+        "maxMs": 5.699999999720603
+      },
+      "search.render": {
+        "count": 90,
+        "recentSamples": 90,
+        "meanMs": 0.3433333333529946,
+        "p50Ms": 0.3000000002793968,
+        "p95Ms": 0.6000000000931323,
+        "maxMs": 1.3999999999068677
+      },
+      "sdk.reader.getCurrentState": {
+        "count": 2,
+        "recentSamples": 2,
+        "meanMs": 0.1500000001396984,
+        "p50Ms": 0.10000000009313226,
+        "p95Ms": 0.20000000018626451,
+        "maxMs": 0.20000000018626451
+      },
+      "sdk.reader.openBook": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "maxMs": 0
+      },
+      "sdk.app.getLocale": {
+        "count": 2,
+        "recentSamples": 2,
+        "meanMs": 0.14999999990686774,
+        "p50Ms": 0,
+        "p95Ms": 0.2999999998137355,
+        "maxMs": 0.2999999998137355
+      },
+      "sdk.app.getGrantedPermissions": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0.2999999998137355,
+        "p50Ms": 0.2999999998137355,
+        "p95Ms": 0.2999999998137355,
+        "maxMs": 0.2999999998137355
+      },
+      "sdk.history.list": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "maxMs": 0
+      },
+      "sdk.plugin.listInstalled": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "maxMs": 0
+      },
+      "sdk.reader.openSearchTab": {
+        "count": 1,
+        "recentSamples": 1,
+        "meanMs": 0,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "maxMs": 0
+      }
+    },
+    "sdk": {
+      "search.getOptions": {
+        "calls": 1,
+        "requestBytes": 2,
+        "responseBytes": 2,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "storage.get": {
+        "calls": 4,
+        "requestBytes": 185,
+        "responseBytes": 16,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "storage.set": {
+        "calls": 3,
+        "requestBytes": 754,
+        "responseBytes": 6,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "search.query": {
+        "calls": 8,
+        "requestBytes": 791,
+        "responseBytes": 120544,
+        "chunks": 70,
+        "errors": 0,
+        "cancellations": 1
+      },
+      "reader.getCurrentState": {
+        "calls": 2,
+        "requestBytes": 4,
+        "responseBytes": 22,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "reader.openBook": {
+        "calls": 1,
+        "requestBytes": 128,
+        "responseBytes": 4,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "app.getLocale": {
+        "calls": 2,
+        "requestBytes": 4,
+        "responseBytes": 78,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "app.getGrantedPermissions": {
+        "calls": 1,
+        "requestBytes": 2,
+        "responseBytes": 97,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "history.list": {
+        "calls": 1,
+        "requestBytes": 13,
+        "responseBytes": 2,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "plugin.listInstalled": {
+        "calls": 1,
+        "requestBytes": 2,
+        "responseBytes": 2,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      },
+      "reader.openSearchTab": {
+        "calls": 1,
+        "requestBytes": 68,
+        "responseBytes": 4,
+        "chunks": 0,
+        "errors": 0,
+        "cancellations": 0
+      }
+    },
+    "dom": {
+      "elements": 316,
+      "contentResults": 0,
+      "editorBooks": 0,
+      "layoutCheckboxes": 0
+    },
+    "jsHeapBytes": 10000000
+  }
+}

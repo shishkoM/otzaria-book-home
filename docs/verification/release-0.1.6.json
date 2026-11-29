@@ -1,0 +1,47 @@
+{
+  "version": "0.1.6",
+  "date": "2026-11-29",
+  "runtimeSourceCommit": "8e67940071819445b1f958f252daff01b785b4d1",
+  "package": "book-home-0.1.6.otzplugin",
+  "sha256": "b3b0131b6688e0eb87fbbac2393044df08126e53959a0642e66dbd814d1c21e9",
+  "bytes": 147587,
+  "runtimeFiles": 16,
+  "runtime": {
+    "node": "24.22.3",
+    "python": "3.12.14",
+    "browser": "Chromium 152.0.7977.0",
+    "platform": "linux"
+  },
+  "checks": {
+    "syntax": "passed",
+    "regression": {
+      "passed": 78,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "packagedBrowserSuites": {
+      "passed": 4,
+      "failed": 0,
+      "sdk": "controlled doubles"
+    },
+    "editorFixture": {
+      "books": 200,
+      "rules": 100
+    },
+    "translatedRootRetention": {
+      "cycles": 50,
+      "trackedRoots": 50,
+      "retainedAfterExplicitGc": 0
+    },
+    "sourceArchiveMatch": "passed",
+    "byteIdenticalRepeatBuild": "passed",
+    "selectionOperationComparison": "passed",
+    "runtimeOperationComparison": "passed"
+  },
+  "limits": [
+    "Not a live Otzaria installation or offline-install acceptance test",
+    "Minimum/current host and Windows/WebView2 compatibility require live verification",
+    "Operation counts and SDK-double browser timings are not measured host CPU or process RAM improvements"
+  ]
+}
