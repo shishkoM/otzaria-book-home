@@ -135,8 +135,8 @@
   let lang = 'he';
   const attrs = ['title', 'aria-label', 'placeholder'];
   const sacredSelectors = '[data-i18n-skip], .book-title, .card-shortcut-name, .plugin-shortcut-name, .closed-history-item-title, .content-result-title, .content-result-book, .result-title, .book-name, .editor-book-title';
-  const translatedTextNodes = new Map();
-  const translatedAttrs = new Map();
+  let translatedTextNodes = new WeakMap();
+  let translatedAttrs = new WeakMap();
 
   function normalizeLanguage(language) {
     const value = String(language ?? '').trim().toLowerCase();
@@ -317,16 +317,18 @@
   function restoreHebrewUi() {
     translating = true;
     try {
-      for (const [node, original] of translatedTextNodes) {
-        if (node.isConnected) node.nodeValue = original;
+      const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (translatedTextNodes.has(node)) node.nodeValue = translatedTextNodes.get(node);
       }
-      for (const [element, originals] of translatedAttrs) {
-        if (!element.isConnected) continue;
-        for (const [attr, original] of originals) element.setAttribute(attr, original);
+      for (const element of document.querySelectorAll('*')) {
+        const originals = translatedAttrs.get(element);
+        if (originals) for (const [attr, original] of originals) element.setAttribute(attr, original);
       }
     } finally {
-      translatedTextNodes.clear();
-      translatedAttrs.clear();
+      translatedTextNodes = new WeakMap();
+      translatedAttrs = new WeakMap();
       translating = false;
     }
   }
