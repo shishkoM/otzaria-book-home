@@ -1253,7 +1253,6 @@
     contentAnyOrder.disabled = contentRegexEnabled.checked;
     updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
     renderContentScope();
-    updateContentSearchQuickState();
   }
 
   async function loadContentSearchOptions() {
@@ -1494,27 +1493,7 @@
       scope.authors?.length || scope.categories?.length || scope.eras?.length || settings.facets);
   }
 
-  function updateContentSearchQuickState() {
-    const settings = readContentSettingsFromForm();
-    const regex = document.getElementById('content-search-quick-regex');
-    const summary = document.getElementById('content-search-quick-summary');
-    const reset = document.getElementById('content-search-quick-reset');
-    const scoped = contentSearchHasScope(settings);
-    const customized = settings.regexEnabled || settings.anyOrder || settings.mode !== 'exact' ||
-      scoped || settings.grouping !== 'none' ||
-      Object.values(settings.optionsByMode?.exact || {}).some(Boolean);
-    regex?.setAttribute('aria-pressed', String(settings.regexEnabled));
-    if (regex) regex.textContent = settings.regexEnabled ? t('Regex פעיל') : 'Regex';
-    if (summary) summary.textContent = [
-      t(settings.regexEnabled ? 'חיפוש Regex' : settings.mode === 'advanced' ? 'חיפוש מתקדם' : settings.mode === 'fuzzy' ? 'חיפוש מקורב' : 'חיפוש מדויק'),
-      t(scoped ? 'סינון פעיל' : 'ללא סינון'),
-      ...(settings.anyOrder && !settings.regexEnabled ? [t('ללא סדר מילים')] : [])
-    ].join(' · ');
-    reset?.classList.toggle('hidden', !customized);
-  }
-
   function saveContentSearchSettings() {
-    updateContentSearchQuickState();
     contentSettingsRevision += 1;
     const current = readContentSettingsFromForm();
     if (!contentSettingsLoaded) {
@@ -3429,7 +3408,6 @@
       cardsStatus.textContent = visibleCards.length ? '' : (cards.length ? 'כל הכרטיסים מוסתרים מדף הבית וזמינים בחיפוש.' : 'עדיין אין כרטיסים.');
     }
     renderContentScope();
-    updateContentSearchQuickState();
     updateShowHiddenCardMenuItem();
   }
 
@@ -9058,22 +9036,6 @@
       updateContentSettingsAvailability(contentOptionsByMode[selectedContentMode] || {});
       void saveContentSearchSettings();
     });
-  });
-
-  document.getElementById('content-search-quick-regex')?.addEventListener('click', async () => {
-    await ensureContentSearchReady();
-    await cancelActiveContentSearch();
-    contentRegexEnabled.checked = !contentRegexEnabled.checked;
-    contentRegexEnabled.dispatchEvent(new Event('change', { bubbles: true }));
-    contentSearchInput.focus();
-    if (contentSearchInput.value.trim()) void runContentSearch();
-  });
-
-  document.getElementById('content-search-quick-reset')?.addEventListener('click', async () => {
-    await ensureContentSearchReady();
-    contentResetSettings.click();
-    contentSearchInput.focus();
-    if (contentSearchInput.value.trim()) void runContentSearch();
   });
 
   contentResetSettings.addEventListener('click', () => {

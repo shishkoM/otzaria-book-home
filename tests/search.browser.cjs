@@ -122,8 +122,14 @@ const server = http.createServer((req,res)=>{
   await page.fill('#content-search','אב\\nגד');await page.locator('#content-search').press('Enter');
   await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false'&&document.querySelectorAll('.content-result').length===1);
   assert.match(await page.locator('.content-result-ref').textContent(),/שורה 1/);
-  await page.click('#content-search-quick-reset');
-  await page.waitForFunction(()=>document.querySelector('#content-search-quick-regex').getAttribute('aria-pressed')==='false'&&document.querySelectorAll('.content-result').length===100);
+  // Search preferences belong in the original settings panel; no extra row.
+  assert.equal(await page.locator('#content-search-quick-regex, #content-search-quick-summary, #content-search-quick-reset').count(),0);
+  await page.click('#content-search-settings-button');
+  await page.click('#content-reset-settings');
+  assert.equal(await page.locator('#content-regex-enabled').isChecked(),false);
+  await page.click('#content-search-settings-button');
+  await page.locator('#content-search').press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false'&&document.querySelectorAll('.content-result').length===100);
   // A hidden invalid number used to block requestSubmit via native form
   // validation. The actual Enter event must submit sanitized settings.
   await page.evaluate(()=>{document.querySelector('#content-limit').value='999.5';});
@@ -136,7 +142,7 @@ const server = http.createServer((req,res)=>{
   assert.deepEqual(errors,[]);
   const report={browser:browser.version(),suite:'packaged-page-search',sourceRoot:path.basename(root),passed:true,
    scenarios:['10000-hits-demand-pages','max100-live-rows-default','eviction-and-back','keyboard-active-descendant','reader-return','cancel-pending-stream',
-    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','quick-reset-to-unfiltered-search','enter-with-invalid-hidden-settings'],diagnostics};
+    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','settings-reset-to-unfiltered-search','enter-with-invalid-hidden-settings'],diagnostics};
   fs.writeFileSync(path.join(artifacts,'search-browser.json'),JSON.stringify(report,null,2)+'\n');
   process.stdout.write(JSON.stringify({suite:report.suite,passed:true,browser:report.browser,scenarios:report.scenarios.length})+'\n');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
