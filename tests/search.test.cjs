@@ -17,6 +17,8 @@ window.__searchTest = {
  queueLatestContentStorage, ensureContentSearchReady, readContentSettingsFromForm,
  applyContentSettingsToForm, contentSearchPayload, renderContentBookCounts, uniqueWordPermutations, remapPermutationPayload, resolveCardBooksCanonical, handleComboboxNavigation, syncComboboxActiveOption,
  runRegexFullScanInSelectedBooks, createRegexSearchWorker, freezeContentSearchPayload, isAnyOrderUnsupported, normalizeBooks, addUniqueScopeValue,
+ renderCards, renderInstalledPluginShortcuts, applyHiddenPluginVisibility,
+ setHiddenPlugins(value) { hiddenPluginKeys = new Set(value); applyHiddenPluginVisibility(); },
  setCards(value, promise = null) { cards = value; cardsLoadPromise = promise; renderContentScope(); },
  get state() { return { operation: contentSearchOperation, sequence: contentSearchSequence,
   meta: contentSearchMeta, queue: contentSearchRenderQueue, waiters: contentSearchRenderWaiters,
@@ -464,4 +466,28 @@ test('external-only selected scope fails explicitly instead of sending a title o
  h.query('שלום');await h.api.runContentSearch();
  assert.equal(h.calls.filter(c=>c.method==='search.query').length,0);
  assert.match(h.w.document.getElementById('content-search-status').textContent,/זהות תקפה/);
+});
+
+test('card and plugin plus controls keep distinct ownership across every render order',t=>{
+ const h=setup(t), d=h.w.document;
+ const cardPlus=d.getElementById('add-card'), pluginPlus=d.getElementById('show-hidden-plugins');
+ const cardWrap=d.getElementById('add-card-wrap'), pluginWrap=d.getElementById('show-hidden-plugins-wrap');
+ const verify=(hidden)=> {
+  assert.equal(d.querySelectorAll('#add-card').length,1);
+  assert.equal(d.querySelectorAll('#show-hidden-plugins').length,1);
+  assert.equal(cardPlus.parentElement,cardWrap);
+  assert.equal(pluginPlus.parentElement,pluginWrap);
+  assert.equal(cardWrap.parentElement.id,'card-shortcuts');
+  assert.equal(pluginWrap.parentElement.id,'plugin-shortcuts');
+  assert.equal(cardWrap.classList.contains('hidden'),false);
+  assert.equal(pluginWrap.classList.contains('hidden'),!hidden);
+ };
+ h.api.renderCards();
+ h.api.renderInstalledPluginShortcuts([{pluginId:'first',name:'First plugin'}]);
+ verify(false);
+ h.api.setHiddenPlugins(['id:first']);verify(true);
+ h.api.renderCards();verify(true);
+ h.api.renderInstalledPluginShortcuts([{pluginId:'first',name:'First plugin'}]);verify(true);
+ h.api.setHiddenPlugins([]);verify(false);
+ h.api.renderCards();verify(false);
 });

@@ -264,7 +264,8 @@ dialog {
 
 .section-heading h2 { margin: 0; }
 
-.add-card-wrap {
+.add-card-wrap,
+.plugin-add-wrap {
   position: relative;
   display: grid;
   justify-items: center;
@@ -272,7 +273,8 @@ dialog {
   min-width: 0;
 }
 
-.add-card-button {
+.add-card-button,
+.plugin-add-button {
   display: grid;
   place-items: center;
   width: 3.75rem;
@@ -287,7 +289,8 @@ dialog {
   cursor: pointer;
 }
 
-.add-card-button:focus-visible {
+.add-card-button:focus-visible,
+.plugin-add-button:focus-visible {
   outline: 0.125rem solid var(--color-primary);
   outline-offset: 0.125rem;
   border-radius: var(--radius-pill);

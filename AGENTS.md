@@ -5,3 +5,5 @@
 - Keep `manifest.json`, `package.json`, `package-lock.json`, package filenames and current build/download instructions consistent with the approved version.
 
 - Keep the original search-bar layout; do not add a separate Regex/filter status or reset row outside the search settings panel unless the user explicitly requests it.
+
+- Keep card and plugin + controls independent. Use explicit element IDs for ownership; shared appearance must not imply shared selectors or DOM nodes. Test both sections together after rendering, hiding, restoring and reloading.

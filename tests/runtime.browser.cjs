@@ -122,6 +122,23 @@ const fs = require('node:fs');
     });
     await icons.waitForFunction(() => window.__probes.length === 4);
     assert.equal(await icons.locator('.plugin-shortcut').count(), 30);
+    const assertPlusOwnership = async (hasHiddenPlugins) => {
+      assert.equal(await icons.locator('#card-shortcuts > #add-card-wrap > #add-card').count(), 1);
+      assert.equal(await icons.locator('#plugin-shortcuts > #show-hidden-plugins-wrap > #show-hidden-plugins').count(), 1);
+      assert.equal(await icons.locator('#add-card').isVisible(), true);
+      assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), hasHiddenPlugins);
+    };
+    await assertPlusOwnership(false);
+    // Exercise the original card + menu after real boot/card storage rendering.
+    await icons.locator('#add-card').click();
+    assert.equal(await icons.locator('#add-card-menu').isVisible(), true);
+    assert.equal(await icons.locator('[data-card-action="empty"]').isVisible(), true);
+    assert.equal(await icons.locator('[data-card-action="open-books"]').isVisible(), true);
+    await icons.locator('[data-card-action="empty"]').click();
+    assert.equal(await icons.locator('#groupDialog').isVisible(), true);
+    await icons.locator('#cancelButton').click();
+    await icons.waitForFunction(() => !document.querySelector('#groupDialog').open);
+    await assertPlusOwnership(false);
     assert.equal(await icons.evaluate(() => window.__calls.filter((call) => call.method === 'network.fetchStream').length), 0, 'known image:null records do not refresh the catalog within TTL');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
@@ -150,7 +167,15 @@ const fs = require('node:fs');
     await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut').length === 30);
     const hidden19 = icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"]');
     assert.equal(await hidden19.isVisible(), false);
-    assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), true);
+    await assertPlusOwnership(true);
+    await icons.locator('#add-card').click();
+    assert.equal(await icons.locator('#add-card-menu').isVisible(), true);
+    // Plugin + must close the card menu without moving either control.
+    await icons.locator('#show-hidden-plugins').click();
+    assert.equal(await icons.locator('#add-card-menu').isVisible(), false);
+    assert.equal(await icons.locator('#hiddenPluginsDialog').isVisible(), true);
+    await icons.locator('#hiddenPluginsCancelButton').click();
+    await assertPlusOwnership(true);
     await icons.waitForFunction(() => {
       for (const probe of window.__probes) {
         if (!probe.__settled && probe.onload) { probe.__settled = true; probe.onload(); }
@@ -177,6 +202,7 @@ const fs = require('node:fs');
     assert.equal(await hidden19.isVisible(), true);
     assert.equal(await originalHiddenIcon.evaluate(node => node === document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"] .plugin-shortcut-icon')), true);
     assert.deepEqual(await icons.evaluate(() => JSON.parse(localStorage.getItem('home_page_hidden_plugins_v1'))), []);
+    await assertPlusOwnership(false);
     await icons.evaluate(() => { window.__failHiddenSave = true; });
     await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
     await icons.getByRole('menuitem', { name: 'הסתר תוסף זה' }).click();
@@ -196,9 +222,9 @@ const fs = require('node:fs');
       for (const callback of window.__handlers['plugin.resumed']) callback();
     });
     await icons.waitForFunction(() => !document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"]'));
-    assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), false);
+    await assertPlusOwnership(false);
     await icons.close();
     assert.deepEqual(errors, []);
-    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; image concurrency 4, suspend abort/resume and negative catalog TTL; hidden plugin persistence, background icon loading, multi-selection, save failure and uninstall.');
+    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; image concurrency 4, suspend abort/resume and negative catalog TTL; hidden plugin persistence, background icon loading, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

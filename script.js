@@ -66,7 +66,7 @@
   const cardShortcuts = document.getElementById('card-shortcuts');
   const cardsStatus = document.getElementById('cards-status');
   const addCardButton = document.getElementById('add-card');
-  const addCardWrap = document.querySelector('.add-card-wrap');
+  const addCardWrap = document.getElementById('add-card-wrap');
   const addCardMenu = document.getElementById('add-card-menu');
   const showHiddenCardMenuItem = document.getElementById('show-hidden-card-menu-item');
   const hiddenCardsDialog = document.getElementById('hiddenCardsDialog');
@@ -9722,14 +9722,14 @@
         !event.target.closest?.('.card-more')) {
       closeCardActionsMenus();
     }
-    if (!event.target.closest?.('.add-card-wrap')) {
+    if (!event.target.closest?.('#add-card-wrap')) {
       addCardMenu.classList.add('hidden');
       addCardButton.setAttribute('aria-expanded', 'false');
     }
   });
 
   document.addEventListener('pointerdown', (event) => {
-    if (!event.target.closest?.('.add-card-wrap')) {
+    if (!event.target.closest?.('#add-card-wrap')) {
       addCardMenu.classList.add('hidden');
       addCardButton.setAttribute('aria-expanded', 'false');
     }
