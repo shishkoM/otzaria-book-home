@@ -218,7 +218,11 @@
 
         <section class="plugins-panel" aria-label="התוספים שלי">
           <div id="plugins-status" class="plugins-status" role="status" aria-live="polite">טוען תוספים…</div>
-          <div id="plugin-shortcuts" class="plugin-shortcuts" aria-label="תוספים מותקנים"></div>
+          <div id="plugin-shortcuts" class="plugin-shortcuts" aria-label="תוספים מותקנים">
+            <div id="show-hidden-plugins-wrap" class="add-card-wrap plugin-add-wrap hidden">
+              <button id="show-hidden-plugins" class="add-card-button" type="button" aria-label="הצגת תוספים מוסתרים" title="הצגת תוספים מוסתרים" aria-haspopup="dialog" aria-expanded="false">+</button>
+            </div>
+          </div>
         </section>
 
         <section class="cards-panel" aria-labelledby="cards-title">
@@ -241,6 +245,22 @@
         </div>
       </main>
     </div>
+
+    <dialog id="hiddenPluginsDialog" class="card-selection-dialog" aria-labelledby="hiddenPluginsTitle">
+      <form method="dialog" class="hidden-cards-dialog-form">
+        <div class="dialog-header">
+          <h2 id="hiddenPluginsTitle">הצגת תוספים מוסתרים</h2>
+          <button id="hiddenPluginsCloseButton" class="icon-button" type="button" aria-label="סגור">×</button>
+        </div>
+        <p id="hiddenPluginsEmpty" class="hint hidden">אין תוספים מוסתרים.</p>
+        <p class="hidden-cards-dialog-help">סמן תוסף אחד או יותר להצגה בדף הבית</p>
+        <div id="hiddenPluginsGrid" class="hidden-cards-grid" role="group" aria-label="תוספים מוסתרים"></div>
+        <div class="dialog-actions">
+          <button id="hiddenPluginsCancelButton" type="button" class="secondary">ביטול</button>
+          <button id="hiddenPluginsShowButton" type="button" disabled>הצג מסומנים בדף הבית</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="hiddenCardsDialog" class="card-selection-dialog">
       <form method="dialog" class="hidden-cards-dialog-form">

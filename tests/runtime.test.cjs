@@ -365,6 +365,7 @@ test('initial plugin loader starts no hidden work and ignores a delayed list aft
     window: { Otzaria: { call() { calls++; return list.promise; } } },
     readCachedPluginCatalog: async () => { reads++; return []; },
     readPluginIconLastFullRefresh: async () => { reads++; return 0; },
+    ensureHiddenPluginPreferences: async () => true,
     renderInstalledPluginShortcuts() { renders++; }
   });
   h.runtimePaused = true;
@@ -384,6 +385,7 @@ test('fallback catalog completion after hidden cannot render or start a network 
     pluginCatalogLoadSequence: 0, pluginsStatus: {}, pluginShortcuts: { replaceChildren() {} },
     window: { Otzaria: { call: async () => { throw new Error('list unavailable'); } } },
     readCachedPluginCatalog: () => cached.promise, readPluginIconLastFullRefresh: async () => 0,
+    ensureHiddenPluginPreferences: async () => true,
     studyLinksInstalled: false, studyLinksPluginInfo: null,
     importStudyLinksButton: { classList: { add() {} } },
     compactPluginCatalog: (catalog) => catalog,

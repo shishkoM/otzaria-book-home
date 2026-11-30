@@ -86,6 +86,7 @@ const fs = require('node:fs');
       window.__aborts = 0;
       const installed = Array.from({ length: 30 }, (_, index) => ({ pluginId: `plugin-${index}`, name: `Plugin ${index}`, enabled: true, showInTools: true }));
       const catalog = installed.map((plugin, index) => ({ ...plugin, image: index < 20 ? `/image-${index}.webp` : null }));
+      window.__installed = installed;
       window.Image = class {
         set src(value) {
           if (!value) { window.__aborts++; return; }
@@ -101,7 +102,13 @@ const fs = require('node:fs');
           if (method === 'storage.get') {
             if (args.key === 'home_page_plugin_icon_catalog_v1') return Promise.resolve({ success: true, data: catalog });
             if (args.key === 'home_page_plugin_icon_last_full_refresh_v1') return Promise.resolve({ success: true, data: Date.now() });
+            if (args.key === 'home_page_hidden_plugins_v1') return Promise.resolve({ success: true, data: JSON.parse(localStorage.getItem(args.key) || 'null') });
             return Promise.resolve({ success: true, data: null });
+          }
+          if (method === 'storage.set' && args.key === 'home_page_hidden_plugins_v1') {
+            if (window.__failHiddenSave) return Promise.resolve({ success: false, error: { message: 'test failure' } });
+            localStorage.setItem(args.key, JSON.stringify(args.value));
+            return Promise.resolve({ success: true, data: true });
           }
           if (method === 'app.getGrantedPermissions') return Promise.resolve({ success: true, data: { permissions: ['network.access'] } });
           if (method === 'reader.getCurrentState') return Promise.resolve({ success: true, data: { openTabs: [] } });
@@ -133,8 +140,65 @@ const fs = require('node:fs');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
     });
+    // Hidden preferences must be independent of installation/launch and the
+    // image scheduler must fetch even a non-intersecting display:none tile.
+    await icons.evaluate(() => localStorage.setItem('home_page_hidden_plugins_v1', JSON.stringify(['id:plugin-19'])));
+    await icons.reload();
+    await icons.evaluate(() => {
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98' } });
+    });
+    await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut').length === 30);
+    const hidden19 = icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"]');
+    assert.equal(await hidden19.isVisible(), false);
+    assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), true);
+    await icons.waitForFunction(() => {
+      for (const probe of window.__probes) {
+        if (!probe.__settled && probe.onload) { probe.__settled = true; probe.onload(); }
+      }
+      return !!document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"] .plugin-loaded-image');
+    });
+    assert.ok(await icons.evaluate(() => window.__probes.some(p => p.url.includes('/image-19.webp'))));
+    const originalHiddenIcon = await hidden19.locator('.plugin-shortcut-icon').elementHandle();
+    await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
+    await icons.getByRole('menuitem', { name: 'הסתר תוסף זה' }).click();
+    await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut-wrap[data-user-hidden="true"]').length === 2);
+    await icons.locator('#show-hidden-plugins').click();
+    assert.equal(await icons.locator('#hiddenPluginsGrid .hidden-plugin-choice').count(), 2);
+    assert.equal(await icons.locator('#hiddenPluginsGrid .hidden-plugin-preview').count(), 2);
+    await icons.locator('#hiddenPluginsGrid input').nth(0).check();
+    await icons.locator('#hiddenPluginsShowButton').click();
+    await icons.waitForFunction(() => !document.querySelector('#hiddenPluginsDialog').open);
+    assert.equal(await icons.locator('.plugin-shortcut-wrap[data-user-hidden="true"]').count(), 1);
+    await icons.locator('#show-hidden-plugins').click();
+    await icons.locator('#hiddenPluginsGrid input').check();
+    await icons.locator('#hiddenPluginsShowButton').click();
+    await icons.waitForFunction(() => !document.querySelector('#hiddenPluginsDialog').open);
+    assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), false);
+    assert.equal(await hidden19.isVisible(), true);
+    assert.equal(await originalHiddenIcon.evaluate(node => node === document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"] .plugin-shortcut-icon')), true);
+    assert.deepEqual(await icons.evaluate(() => JSON.parse(localStorage.getItem('home_page_hidden_plugins_v1'))), []);
+    await icons.evaluate(() => { window.__failHiddenSave = true; });
+    await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
+    await icons.getByRole('menuitem', { name: 'הסתר תוסף זה' }).click();
+    await icons.waitForFunction(() => document.querySelector('#plugin-action-snack')?.textContent.includes('לא ניתן לשמור'));
+    assert.equal(await icons.locator('.plugin-shortcut-wrap[data-user-hidden="true"]').count(), 0);
+    await icons.evaluate(() => { window.__failHiddenSave = false; });
+    await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
+    await icons.getByRole('menuitem', { name: 'הסתר תוסף זה' }).click();
+    await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut-wrap[data-user-hidden="true"]').length === 1);
+    await icons.reload();
+    await icons.evaluate(() => {
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98' } });
+    });
+    await icons.waitForFunction(() => document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"][data-user-hidden="true"]'));
+    await icons.evaluate(() => {
+      window.__installed.splice(0, 1);
+      for (const callback of window.__handlers['plugin.resumed']) callback();
+    });
+    await icons.waitForFunction(() => !document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"]'));
+    assert.equal(await icons.locator('#show-hidden-plugins').isVisible(), false);
     await icons.close();
     assert.deepEqual(errors, []);
-    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; image concurrency 4, suspend abort/resume and negative catalog TTL.');
+    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; image concurrency 4, suspend abort/resume and negative catalog TTL; hidden plugin persistence, background icon loading, multi-selection, save failure and uninstall.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -628,8 +628,21 @@ dialog {
   gap: 1.25rem 0.75rem;
 }
 
-.plugin-shortcuts > .plugin-shortcut {
+.plugin-shortcuts > .plugin-shortcut-wrap,
+.plugin-shortcuts > .plugin-add-wrap {
   flex: 0 0 5.25rem;
+  min-width: 0;
+}
+.plugin-shortcut-wrap {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.plugin-shortcut-wrap > .plugin-shortcut {
+  width: 100%;
+}
+.plugin-shortcut-wrap > .plugin-more {
+  inset-inline-end: calc(50% - 2.15rem);
 }
 
 .plugin-shortcut {
@@ -2239,9 +2252,12 @@ html[dir="ltr"] select { text-align: start; }
   width: min(34rem, calc(100% - 1.5rem));
   font-size: 1rem;
 }
-#hiddenCardsDialog .hidden-cards-dialog-form { padding: 1rem; }
-#hiddenCardsDialog .dialog-header h2 { font-size: 1.15rem; }
-#hiddenCardsDialog .hidden-cards-dialog-help {
+#hiddenCardsDialog .hidden-cards-dialog-form,
+#hiddenPluginsDialog .hidden-cards-dialog-form { padding: 1rem; }
+#hiddenCardsDialog .dialog-header h2,
+#hiddenPluginsDialog .dialog-header h2 { font-size: 1.15rem; }
+#hiddenCardsDialog .hidden-cards-dialog-help,
+#hiddenPluginsDialog .hidden-cards-dialog-help {
   margin: 0.2rem 0 0.9rem;
   color: var(--color-on-surface-variant);
   font-size: 0.9rem;
@@ -2307,7 +2323,8 @@ html[dir="ltr"] select { text-align: start; }
   outline: 0.14rem solid var(--color-on-surface);
   outline-offset: 0.14rem;
 }
-#hiddenCardsDialog .dialog-actions {
+#hiddenCardsDialog .dialog-actions,
+#hiddenPluginsDialog .dialog-actions {
   justify-content: flex-end;
   margin-block-start: 1rem;
 }
@@ -2377,3 +2394,12 @@ html[dir="ltr"] .content-search-scope {
 /* Paging keeps the result DOM bounded while preserving the existing RTL/LTR flow. */
 .content-search-pagination { display: flex; align-items: center; justify-content: center; gap: .75rem; flex-wrap: wrap; }
 #content-search-page-status { color: var(--text-muted, #68707b); font-size: .85rem; }
+
+.hidden-card-choice:has(.hidden-card-choice-checkbox:checked) .hidden-plugin-preview {
+  outline: 0.16rem solid var(--color-primary);
+  outline-offset: 0.12rem;
+}
+.hidden-card-choice:has(.hidden-card-choice-checkbox:focus-visible) .hidden-plugin-preview {
+  outline: 0.14rem solid var(--color-on-surface);
+  outline-offset: 0.14rem;
+}

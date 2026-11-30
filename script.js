@@ -10,6 +10,11 @@
   const PLUGIN_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
   const PLUGIN_CATALOG_FAILURE_RETRY_MS = 30000;
   const PLUGIN_CATALOG_CACHE_KEY = 'home_page_plugin_icon_catalog_v1';
+  const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
+  let hiddenPluginKeys = new Set();
+  let hiddenPluginPreferencesLoaded = false;
+  let hiddenPluginPreferencesPromise = null;
+  let hiddenPluginPreferencesSaving = false;
   const PLUGIN_ICON_LAST_FULL_REFRESH_KEY = 'home_page_plugin_icon_last_full_refresh_v1';
   const PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS = 10 * 24 * 60 * 60 * 1000;
   const DEFAULT_PLUGIN_ICON = 'assets/fluent-icons/puzzle_piece_24_regular.svg';
@@ -47,6 +52,13 @@
   const status = document.getElementById('search-status');
   const pluginShortcuts = document.getElementById('plugin-shortcuts');
   const pluginsStatus = document.getElementById('plugins-status');
+  const showHiddenPluginsWrap = document.getElementById('show-hidden-plugins-wrap');
+  const showHiddenPluginsButton = document.getElementById('show-hidden-plugins');
+  const hiddenPluginsDialog = document.getElementById('hiddenPluginsDialog');
+  const hiddenPluginsGrid = document.getElementById('hiddenPluginsGrid');
+  const hiddenPluginsEmpty = document.getElementById('hiddenPluginsEmpty');
+  const hiddenPluginsShowButton = document.getElementById('hiddenPluginsShowButton');
+  const hiddenPluginsCancelButton = document.getElementById('hiddenPluginsCancelButton');
   const closedHistoryList = document.getElementById('closed-history-list');
   const closedHistoryStatus = document.getElementById('closed-history-status');
   const closedHistoryLoadMoreButton = document.getElementById('closed-history-load-more');
@@ -290,7 +302,7 @@
   }
 
   function homeNavPluginItems() {
-    return [...pluginShortcuts.querySelectorAll('.plugin-shortcut')].filter(homeNavVisible);
+    return [...pluginShortcuts.querySelectorAll('.plugin-shortcut, #show-hidden-plugins')].filter(homeNavVisible);
   }
 
   function homeNavCardItems() {
@@ -6235,6 +6247,7 @@
     container.append(glyph);
     container.dataset.iconPriority = '1';
     container.dataset.iconSource = source || (iconAsset === DEFAULT_PLUGIN_ICON ? 'bundled-puzzle' : 'bundled-tool-icon');
+    updateHiddenPluginPreview(container);
   }
 
   function normalizeToolIconName(value) {
@@ -6925,7 +6938,10 @@
       if (!pluginImageWorkActive()) return;
       for (const container of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
         if (pluginImageQueue.length >= PLUGIN_IMAGE_QUEUE_LIMIT) break;
-        if (pluginIconObserver && container.dataset.iconVisible !== 'true') continue;
+        // A user-hidden shortcut is still installed. Keep downloading its icon
+        // through the same bounded queue even when its wrapper is display:none.
+        if (pluginIconObserver && container.dataset.iconVisible !== 'true' &&
+            !container.closest('.plugin-shortcut-wrap[data-user-hidden="true"]')) continue;
         const request = container._bookHomeImageRequest;
         if (request?.retryAfter > Date.now() && pluginImageRetryTimer === null) {
           pluginImageRetryTimer = setTimeout(() => {
@@ -6963,6 +6979,7 @@
       container.dataset.loadedIconUrl = request.url;
       container._bookHomeImageRequest = null;
       pluginIconObserver?.unobserve(container);
+      updateHiddenPluginPreview(container);
       requestAnimationFrame(() => {
         if (container.isConnected && container.dataset.pendingIconRequest === request.token) void container.getBoundingClientRect();
       });
@@ -7148,8 +7165,198 @@
     return true;
   }
 
+  function installedPluginKey(plugin) {
+    const id = String(plugin?.pluginId || '').trim();
+    return id ? `id:${id}` : `name:${String(plugin?.name || '').trim()}`;
+  }
+
+  function ensureHiddenPluginPreferences() {
+    if (hiddenPluginPreferencesLoaded) return Promise.resolve(true);
+    if (hiddenPluginPreferencesPromise) return hiddenPluginPreferencesPromise;
+    const request = Promise.resolve().then(() =>
+      window.Otzaria.call('storage.get', { key: HIDDEN_PLUGIN_KEYS_STORAGE })
+    ).then((response) => {
+      const saved = unwrapHostResponse(response);
+      if (saved != null && !Array.isArray(saved)) throw new Error('Invalid hidden plugin preferences');
+      hiddenPluginKeys = new Set((saved || []).filter((key) => typeof key === 'string' &&
+        (key.startsWith('id:') || key.startsWith('name:')) && key.length > 3));
+      hiddenPluginPreferencesLoaded = true;
+      return true;
+    }).catch((error) => {
+      console.warn('[home-page] Hidden plugin preferences could not be loaded', error);
+      return false;
+    }).finally(() => {
+      if (hiddenPluginPreferencesPromise === request) hiddenPluginPreferencesPromise = null;
+    });
+    hiddenPluginPreferencesPromise = request;
+    return request;
+  }
+
+  function hiddenPluginWrappers() {
+    return [...pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap[data-user-hidden="true"]')];
+  }
+
+  function applyHiddenPluginVisibility() {
+    let count = 0;
+    for (const wrapper of pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap')) {
+      const hidden = hiddenPluginKeys.has(wrapper.dataset.pluginKey);
+      wrapper.dataset.userHidden = String(hidden);
+      wrapper.classList.toggle('hidden', hidden);
+      if (hidden) count++;
+    }
+    showHiddenPluginsWrap.classList.toggle('hidden', count === 0);
+    // Never rebuild shortcut/icon nodes when hiding or restoring them.
+    if (hiddenPluginsDialog.open) renderHiddenPluginChoices();
+    scheduleVisiblePluginImages();
+  }
+
+  function selectedHiddenPluginKeys() {
+    return [...hiddenPluginsGrid.querySelectorAll('input[data-plugin-key]:checked')]
+      .map((checkbox) => checkbox.dataset.pluginKey);
+  }
+
+  function updateHiddenPluginsShowButton() {
+    hiddenPluginsShowButton.disabled = hiddenPluginPreferencesSaving || !selectedHiddenPluginKeys().length;
+  }
+
+  function hiddenPluginPreview(icon) {
+    const preview = icon.cloneNode(true);
+    preview.classList.add('hidden-plugin-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    return preview;
+  }
+
+  function updateHiddenPluginPreview(icon) {
+    if (!hiddenPluginsDialog.open) return;
+    const key = icon.closest('.plugin-shortcut-wrap')?.dataset.pluginKey;
+    if (!key) return;
+    for (const choice of hiddenPluginsGrid.children) {
+      if (choice.dataset.pluginKey === key) {
+        choice.querySelector('.hidden-plugin-preview')?.replaceWith(hiddenPluginPreview(icon));
+        break;
+      }
+    }
+  }
+
+  function renderHiddenPluginChoices() {
+    const selected = new Set(selectedHiddenPluginKeys());
+    const hidden = hiddenPluginWrappers();
+    const fragment = document.createDocumentFragment();
+    for (const wrapper of hidden) {
+      const button = wrapper.querySelector('.plugin-shortcut');
+      const icon = button.querySelector('.plugin-shortcut-icon');
+      const choice = document.createElement('label');
+      choice.className = 'hidden-card-choice hidden-plugin-choice';
+      choice.dataset.pluginKey = wrapper.dataset.pluginKey;
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'hidden-card-choice-checkbox';
+      checkbox.dataset.pluginKey = wrapper.dataset.pluginKey;
+      checkbox.checked = selected.has(wrapper.dataset.pluginKey);
+      checkbox.addEventListener('change', updateHiddenPluginsShowButton);
+      const name = document.createElement('span');
+      name.className = 'hidden-card-choice-name';
+      name.dataset.i18nSkip = '';
+      name.textContent = button.dataset.pluginName;
+      choice.append(checkbox, hiddenPluginPreview(icon), name);
+      fragment.append(choice);
+    }
+    hiddenPluginsGrid.replaceChildren(fragment);
+    hiddenPluginsEmpty.classList.toggle('hidden', hidden.length > 0);
+    hiddenPluginsGrid.classList.toggle('hidden', hidden.length === 0);
+    updateHiddenPluginsShowButton();
+  }
+
+  function openHiddenPluginsDialog() {
+    closeCardActionsMenus();
+    renderHiddenPluginChoices();
+    if (!hiddenPluginWrappers().length) return;
+    hiddenPluginsDialog.showModal();
+    showHiddenPluginsButton.setAttribute('aria-expanded', 'true');
+    (hiddenPluginsGrid.querySelector('input') || hiddenPluginsCancelButton).focus({ preventScroll: true });
+  }
+
+  function closeHiddenPluginsDialog() {
+    if (hiddenPluginsDialog.open) hiddenPluginsDialog.close();
+    showHiddenPluginsButton.setAttribute('aria-expanded', 'false');
+    const target = homeNavVisible(showHiddenPluginsButton) ? showHiddenPluginsButton : homeNavPluginItems()[0] || input;
+    target.focus({ preventScroll: true });
+  }
+
+  async function changeHiddenPluginPreferences(keys, hide) {
+    if (hiddenPluginPreferencesSaving) return false;
+    hiddenPluginPreferencesSaving = true;
+    updateHiddenPluginsShowButton();
+    try {
+      if (!await ensureHiddenPluginPreferences()) throw new Error('Preferences not loaded');
+      const next = new Set(hiddenPluginKeys);
+      for (const key of keys) {
+        if (hide) next.add(key);
+        else next.delete(key);
+      }
+      // Persist before changing the visible state. If storage fails, keep the
+      // previous list and do not overwrite a preference we could not read.
+      const saved = unwrapHostResponse(await window.Otzaria.call('storage.set', {
+        key: HIDDEN_PLUGIN_KEYS_STORAGE, value: [...next]
+      }));
+      if (saved === false) throw new Error('Preferences not saved');
+      hiddenPluginKeys = next;
+      applyHiddenPluginVisibility();
+      return true;
+    } catch (error) {
+      showPluginSnack(t('לא ניתן לשמור את תצוגת התוספים. נסה שוב.'));
+      console.warn('[home-page] Hidden plugin preferences could not be saved', error);
+      return false;
+    } finally {
+      hiddenPluginPreferencesSaving = false;
+      updateHiddenPluginsShowButton();
+    }
+  }
+
+  async function hidePluginFromHome(key) {
+    if (await changeHiddenPluginPreferences([key], true)) {
+      showHiddenPluginsButton.focus({ preventScroll: true });
+    }
+  }
+
+  function openPluginActionsMenu(installedPlugin, anchor) {
+    const wasOpen = anchor.getAttribute('aria-expanded') === 'true';
+    closeCardActionsMenus();
+    if (wasOpen) { anchor.focus({ preventScroll: true }); return; }
+    const menu = document.createElement('div');
+    menu.className = 'card-actions-menu plugin-actions-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', `${t('פעולות')} — ${installedPlugin.name}`);
+    anchor.setAttribute('aria-expanded', 'true');
+    menuAction(menu, 'הסתר תוסף זה', () => hidePluginFromHome(installedPluginKey(installedPlugin)));
+    document.body.append(menu);
+    const rect = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuRect.width - 8));
+    const preferredTop = rect.bottom + 6;
+    const top = preferredTop + menuRect.height > window.innerHeight - 8
+      ? Math.max(8, rect.top - menuRect.height - 6) : preferredTop;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.addEventListener('keydown', (event) => {
+      if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        closeCardActionsMenus();
+        anchor.focus({ preventScroll: true });
+      } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        menu.querySelector('button')?.focus();
+      }
+    });
+    menu.querySelector('button')?.focus();
+  }
+
   function createPluginShortcut(installedPlugin, catalogPlugin) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'plugin-shortcut-wrap';
+    wrapper.dataset.pluginKey = installedPluginKey(installedPlugin);
     const button = document.createElement('button');
+    const more = document.createElement('button');
     const icon = document.createElement('span');
     const name = document.createElement('span');
 
@@ -7187,7 +7394,23 @@
     name.setAttribute('data-i18n-skip', 'true');
     name.textContent = pluginName;
     button.append(icon, name);
-    return button;
+    more.type = 'button';
+    more.className = 'card-more plugin-more';
+    more.textContent = '⋮';
+    more.title = 'פעולות';
+    more.setAttribute('aria-label', `פעולות עבור ${pluginName}`);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openPluginActionsMenu(installedPlugin, more);
+    });
+    button.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      openPluginActionsMenu(installedPlugin, more);
+    });
+    wrapper.append(button, more);
+    return wrapper;
   }
 
   function renderInstalledPluginShortcuts(installed, catalog = []) {
@@ -7196,7 +7419,8 @@
     installed.forEach((plugin) => {
       fragment.append(createPluginShortcut(plugin, findCatalogPlugin(plugin, indexes)));
     });
-    pluginShortcuts.replaceChildren(fragment);
+    pluginShortcuts.replaceChildren(fragment, showHiddenPluginsWrap);
+    applyHiddenPluginVisibility();
     pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
   }
 
@@ -7260,6 +7484,8 @@
       })
       .map((plugin) => ({ ...plugin, canLaunch: Boolean(String(plugin?.pluginId || '').trim()) }));
 
+    await ensureHiddenPluginPreferences();
+    if (!current()) return;
     const existingButtons = [...pluginShortcuts.querySelectorAll('.plugin-shortcut')];
     const existingByKey = new Map();
     for (const button of existingButtons) {
@@ -7283,7 +7509,8 @@
       if (!liveKeys.has(key)) {
         const icon = button.querySelector('.plugin-shortcut-icon');
         if (icon) pluginIconObserver?.unobserve(icon);
-        button.remove();
+        const wrapper = button.closest('.plugin-shortcut-wrap');
+        wrapper?.remove();
       }
     }
 
@@ -7299,7 +7526,8 @@
     for (const plugin of added) {
       fragment.append(createPluginShortcut(plugin, findCatalogPlugin(plugin, cachedIndexes)));
     }
-    pluginShortcuts.append(fragment);
+    pluginShortcuts.append(fragment, showHiddenPluginsWrap);
+    applyHiddenPluginVisibility();
     pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
 
     if (!allowNetwork || pluginSuspended) return;
@@ -7395,11 +7623,13 @@
     let lastFullIconRefreshAt = 0;
     const cachedCatalogRequest = readCachedPluginCatalog();
     const cachedRefreshRequest = readPluginIconLastFullRefresh();
+    const hiddenPreferencesRequest = ensureHiddenPluginPreferences();
     try {
       const [installedResponse, cached, cachedRefreshAt] = await Promise.all([
         window.Otzaria.call('plugin.listInstalled', {}),
         cachedCatalogRequest,
-        cachedRefreshRequest
+        cachedRefreshRequest,
+        hiddenPreferencesRequest
       ]);
       if (!current()) return false;
       lastFullIconRefreshAt = cachedRefreshAt;
@@ -7444,6 +7674,7 @@
           console.warn('[home-page] Plugin display fallback failed', catalogError);
         }
       }
+      await hiddenPreferencesRequest;
       if (!current()) return false;
       installed = fallbackCatalog
         .filter((plugin) => plugin.name && plugin.name !== 'דף הבית')
@@ -9137,6 +9368,26 @@
 
   document.getElementById('closeDialogButton').addEventListener('click', () => closeCardEditor());
   document.getElementById('cancelButton').addEventListener('click', () => closeCardEditor());
+  showHiddenPluginsButton.addEventListener('click', openHiddenPluginsDialog);
+  document.getElementById('hiddenPluginsCloseButton').addEventListener('click', closeHiddenPluginsDialog);
+  hiddenPluginsCancelButton.addEventListener('click', closeHiddenPluginsDialog);
+  hiddenPluginsDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeHiddenPluginsDialog();
+  });
+  hiddenPluginsGrid.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+      event.preventDefault();
+      event.target.checked = !event.target.checked;
+      updateHiddenPluginsShowButton();
+    }
+  });
+  hiddenPluginsShowButton.addEventListener('click', async () => {
+    const selected = selectedHiddenPluginKeys();
+    if (selected.length && await changeHiddenPluginPreferences(selected, false) && hiddenPluginsDialog.open) {
+      closeHiddenPluginsDialog();
+    }
+  });
   hiddenCardsCloseButton.addEventListener('click', closeHiddenCardsDialog);
   hiddenCardsCancelButton.addEventListener('click', closeHiddenCardsDialog);
   hiddenCardsShowButton.addEventListener('click', () => {
@@ -10302,6 +10553,12 @@
         event.preventDefault();
         const more = cardButton.closest('.card-shortcut-wrap')?.querySelector('.card-more');
         if (more instanceof HTMLButtonElement) more.click();
+        return;
+      }
+      const pluginButton = target.closest('.plugin-shortcut');
+      if (pluginButton) {
+        event.preventDefault();
+        pluginButton.closest('.plugin-shortcut-wrap')?.querySelector('.plugin-more')?.click();
         return;
       }
       if (target === contentSearchInput || target.closest?.('#content-search-form')) {
