@@ -594,8 +594,9 @@
   let studyLinksPluginInfo = null;
   let studyLinksImportRequestId = null;
   const MIN_STUDY_LINKS_BRIDGE_VERSION = '0.1.3';
-  const CARD_OPEN_MAX_RETRIES = 2;
-  const CARD_OPEN_RETRY_DELAY_MS = 140;
+  const CARD_OPEN_CONFIRM_ATTEMPTS = 40;
+  const CARD_OPEN_CONFIRM_DELAY_MS = 100;
+  const CARD_OPEN_HISTORY_LIMIT = 1000;
   const CARD_RESOLVE_BATCH_SIZE = 100;
   const CARD_MAX_BOOKS = 200;
   const CARD_MAX_POSITIONS_PER_BOOK = 50;
@@ -3044,14 +3045,14 @@
       ? rawType
       : (external ? 'external' : null);
     if (!type) return null;
-    const minimumIndex = 0;
+    const minimumIndex = type === 'pdf' ? 1 : 0;
     const initialIndex = Number.isFinite(Number(book.index ?? book.currentIndex))
       ? Math.max(minimumIndex, Math.trunc(Number(book.index ?? book.currentIndex)))
       : minimumIndex;
     const positions = (Array.isArray(book.positions) ? book.positions : [{ index: initialIndex }])
       .slice(0, CARD_MAX_POSITIONS_PER_BOOK)
       .map((position) => ({
-        index: Math.max(minimumIndex, Math.trunc(Number(position?.index) || minimumIndex)),
+        index: Number.isSafeInteger(Number(position?.index)) ? Math.max(minimumIndex, Number(position.index)) : minimumIndex,
         ...(String(position?.ref || '').trim() ? { ref: String(position.ref).trim().slice(0, 2000) } : {})
       }));
     const source = String(book.source || '').trim();
@@ -3093,14 +3094,14 @@
   }
 
   function sanitizeCardLayoutRules(value, bookCount) {
-    if (!Array.isArray(value) || bookCount < 2) return [];
+    if (!Array.isArray(value) || bookCount < 1) return [];
     const rules = [];
     const seen = new Set();
     for (const raw of value.slice(0, 100)) {
       if (!raw || typeof raw !== 'object') continue;
       const mode = raw.mode === 'side' ? 'side' : 'large';
       const indexes = Array.isArray(raw.bookIndexes)
-        ? [...new Set(raw.bookIndexes.map((i) => Math.trunc(Number(i)))
+        ? [...new Set(raw.bookIndexes.filter((i) => i !== null && i !== '' && typeof i !== 'boolean').map(Number)
             .filter((i) => Number.isInteger(i) && i >= 0 && i < bookCount))]
         : [];
       if (mode === 'side' && indexes.length !== 2) continue;
@@ -3113,13 +3114,59 @@
     return rules;
   }
 
+  function remapCardLayoutRules(rules, oldIndexes, oldBookCount) {
+    const mapping = new Map(oldIndexes.map((oldIndex, newIndex) => [oldIndex, newIndex]));
+    return sanitizeCardLayoutRules(sanitizeCardLayoutRules(rules, oldBookCount).map((rule) => ({
+      ...rule,
+      bookIndexes: rule.bookIndexes.map((index) => mapping.get(index)).filter(Number.isInteger)
+    })), oldIndexes.length);
+  }
+
+  function selectCardBooks(card, selectedIndexes) {
+    const indexes = [...new Set(selectedIndexes)].filter((index) =>
+      Number.isInteger(index) && index >= 0 && index < card.books.length).sort((a, b) => a - b);
+    return {
+      ...card,
+      books: indexes.map((index) => card.books[index]),
+      layoutRules: remapCardLayoutRules(card.layoutRules, indexes, card.books.length)
+    };
+  }
+
+  function cardLayoutProblem(rules, books) {
+    const paired = new Set();
+    const large = new Set();
+    for (const rule of rules || []) {
+      const indexes = rule.bookIndexes || [];
+      if (rule.mode === 'side') {
+        if (indexes.length !== 2 || new Set(indexes).size !== 2 ||
+            indexes.some((index) => !Number.isInteger(index) || !books[index])) {
+          return 'בכל קבוצת פתיחה זה לצד זה יש לבחור בדיוק שני ספרים תקינים.';
+        }
+        if (indexes.some((index) => paired.has(index)) ||
+            sameCardBook(books[indexes[0]], books[indexes[1]])) {
+          return 'ספר אינו יכול להשתייך לשתי קבוצות פתיחה זה לצד זה, או להיפתח לצד עצמו.';
+        }
+        indexes.forEach((index) => paired.add(index));
+      } else if (rule.mode === 'large') {
+        if (!indexes.length) return 'בקבוצת פתיחה בחלונית גדולה יש לבחור לפחות ספר אחד.';
+        indexes.forEach((index) => large.add(index));
+      }
+    }
+    if ([...paired].some((index) => large.has(index))) {
+      return 'ספר אינו יכול להשתייך גם לקבוצה זה לצד זה וגם לקבוצת חלוניות גדולות.';
+    }
+    return '';
+  }
+
   function sanitizeCard(value) {
     if (!value || typeof value !== 'object') return null;
     const name = String(value.name || '').trim();
     if (!name || name.length > 80) return null;
-    const books = (Array.isArray(value.books) ? value.books : [])
-      .slice(0, CARD_MAX_BOOKS).map(sanitizeCardBook).filter(Boolean);
-    const layoutRules = sanitizeCardLayoutRules(value.layoutRules, books.length);
+    const rawBooks = Array.isArray(value.books) ? value.books : [];
+    const normalized = rawBooks.slice(0, CARD_MAX_BOOKS).map(sanitizeCardBook);
+    const books = normalized.filter(Boolean);
+    const indexes = normalized.flatMap((book, index) => book ? [index] : []);
+    const layoutRules = remapCardLayoutRules(value.layoutRules, indexes, rawBooks.length);
     return {
       id: String(value.id || makeCardId()),
       name,
@@ -3137,7 +3184,7 @@
     if (!value || typeof value !== 'object') return { card: null, invalidBooks: 0 };
     const rawBooks = Array.isArray(value.books) ? value.books.slice(0, CARD_MAX_BOOKS) : [];
     const sanitizedBooks = rawBooks.map(sanitizeCardBook).filter(Boolean);
-    const card = sanitizeCard({ ...value, books: sanitizedBooks });
+    const card = sanitizeCard(value);
     return {
       card,
       invalidBooks: rawBooks.length - sanitizedBooks.length + rawBooks.reduce((sum, book) =>
@@ -3636,9 +3683,9 @@
   }
 
   function readerTabs(state) {
-    // The current Host API returns `openTabs` as a flat list of actual reader
-    // panes. This is important when the reader is split: `tabs` can contain
-    // composite tab objects, while `openTabs` contains both books.
+    // The documented SDK returns one representative per top-level tab.
+    // For a combined tab this is its active pane (or first pane when inactive).
+    // Do not infer that an unreported side pane is closed.
     const candidates = [state?.openTabs, state?.openBooks, state?.tabs, state?.books];
     return candidates.find(Array.isArray) || [];
   }
@@ -4467,7 +4514,9 @@
       setCardStatus('אפשר להוסיף עד 100 קבוצות פתיחה בכרטיס.', true);
       return;
     }
-    const rule = { mode: 'side', bookIndexes: [0, 1] };
+    const used = new Set(editingCardLayoutRules.flatMap((rule) => rule.bookIndexes || []));
+    const available = editingCardBooks.map((_, index) => index).filter((index) => !used.has(index));
+    const rule = { mode: 'side', bookIndexes: available.slice(0, 2) };
     editingCardLayoutRules.push(rule);
     renderCardLayoutRules();
     const entry = editorLayoutRows.get(rule);
@@ -5699,84 +5748,131 @@
     return payload;
   }
 
-  function cardOpenRequestKey(book, index, navigateToPositionIfReused, openInSidePane) {
-    return [
-      cardBookIdentityKey(book) || `title:${String(book?.title || '')}`,
-      index === null ? 'last' : String(Math.max(0, Math.trunc(Number(index) || 0))),
-      navigateToPositionIfReused ? 'move' : 'keep',
-      openInSidePane ? 'side' : 'tab'
-    ].join('|');
+  function cardPositionIndex(book, index) {
+    const minimum = book?.type === 'pdf' ? 1 : 0;
+    const value = Number(index);
+    return Number.isSafeInteger(value) && value >= minimum ? value : minimum;
   }
 
-  async function callReaderOpenBook(book, index, navigateToPositionIfReused = false, openInSidePane = false) {
-    const payload = cardBookOpenPayload(book, index, navigateToPositionIfReused);
-    if (openInSidePane) payload.openInSidePane = true;
-    const response = await window.Otzaria.call('reader.openBook', payload);
-    return unwrapHostResponse(response) === true;
+  function cardReaderBook(raw) {
+    if (!raw || raw.toolId || raw.isSelf || raw.index == null ||
+        !Number.isSafeInteger(Number(raw.index))) return null;
+    return sanitizeCardBook({ ...raw, positions: [{ index: Number(raw.index) }] });
   }
 
-  async function queueCardBookOpen(
-    book,
-    index,
-    navigateToPositionIfReused = false,
-    openInSidePane = false,
-    requestCache = null
-  ) {
-    const key = cardOpenRequestKey(book, index, navigateToPositionIfReused, openInSidePane);
-    if (requestCache?.has(key)) return requestCache.get(key);
+  async function readCardReaderState() {
+    const state = unwrapHostResponse(await window.Otzaria.call('reader.getCurrentState', {}));
+    if (!Array.isArray(state?.openTabs)) throw new Error('מצב הכרטיסיות אינו זמין באוצריא.');
+    const tabs = state.openTabs.map((raw, slot) => ({
+      slot, raw, book: cardReaderBook(raw)
+    }));
+    const current = cardReaderBook({
+      id: state.currentId, bookUid: state.bookUid, bookId: state.currentBookId,
+      title: state.currentBook, type: state.currentType, source: state.currentSource,
+      external: state.currentExternal, index: state.currentIndex
+    });
+    return { tabs, current, currentTabId: state.currentTabId || null };
+  }
 
-    const operation = (async () => {
-      let lastError = null;
-      for (let attempt = 0; attempt <= CARD_OPEN_MAX_RETRIES; attempt += 1) {
-        try {
-          const opened = await callReaderOpenBook(book, index, navigateToPositionIfReused, openInSidePane);
-          if (opened) return true;
-          lastError = new Error('reader.openBook returned false');
-          lastError.code = 'error.not_found';
-        } catch (error) {
-          lastError = error;
-          const details = hostErrorDetails(error);
-          if (!details.retryable && attempt >= 1) break;
-        }
-        if (attempt < CARD_OPEN_MAX_RETRIES) {
-          await new Promise((resolve) => setTimeout(resolve, CARD_OPEN_RETRY_DELAY_MS * (attempt + 1)));
-        }
+  function cardLocationMatches(book, index, candidate) {
+    return Boolean(candidate && sameCardBook(book, candidate) && candidate.index === index);
+  }
+
+  function cardActiveSlot(state, book, index) {
+    if (!cardLocationMatches(book, index, state.current)) return null;
+    const candidates = state.tabs.filter((tab) => cardLocationMatches(book, index, tab.book));
+    const byTabId = state.currentTabId && candidates.find((tab) => tab.raw.tabId === state.currentTabId);
+    if (byTabId) return byTabId.slot;
+    return candidates.length === 1 ? candidates[0].slot : null;
+  }
+
+  async function waitForCardReader(predicate) {
+    // A successful bridge response is merely an enqueue acknowledgement.
+    // Never send the next state-changing request until the host state settles.
+    for (let attempt = 0; attempt < CARD_OPEN_CONFIRM_ATTEMPTS; attempt++) {
+      const state = await readCardReaderState();
+      const result = predicate(state);
+      if (result != null && result !== false) return { state, result };
+      if (attempt + 1 < CARD_OPEN_CONFIRM_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, CARD_OPEN_CONFIRM_DELAY_MS));
       }
-      const details = hostErrorDetails(lastError);
-      logCardEvent('warn', 'reader.openBook.failed', {
-        book: String(book?.title || book?.bookId || ''),
-        identity: cardBookIdentityKey(book),
-        index,
-        openInSidePane,
-        ...details
-      });
-      return false;
-    })();
-
-    if (requestCache) requestCache.set(key, operation);
-    return operation;
+    }
+    const error = new Error('אוצריא לא אישרה את מצב הפתיחה בזמן. לא נשלחו בקשות נוספות כדי למנוע ערבוב כרטיסיות.');
+    error.code = 'CARD_OPEN_UNCONFIRMED';
+    throw error;
   }
 
-  async function verifyCardBooksOpen(books) {
-    try {
-      const openBooks = await getOpenBooks();
-      return books.filter((book) => !openBooks.some((candidate) => sameCardBook(book, candidate)));
-    } catch (error) {
-      logCardEvent('warn', 'verifyOpenBooks.failed', hostErrorDetails(error));
-      return [];
+  async function sendCardReaderRequest(method, payload) {
+    const result = unwrapHostResponse(await window.Otzaria.call(method, payload));
+    if (result !== true) {
+      const error = new Error('אוצריא לא אישרה את הבקשה לפתיחת הספר.');
+      error.code = 'CARD_OPEN_REJECTED';
+      throw error;
     }
   }
 
-  async function focusPrimaryCardBook(primary, requestCache) {
-    if (!primary?.entry?.book) return true;
-    const index = primary.entry.index !== null
-      ? primary.entry.index
-      : Math.max(0, Math.trunc(Number(primary.current?.index) || 0));
-    // Prefer the explicit host activation API when the exact reader tab is
-    // already open. Fall back to openBook with reuse+navigate when the saved
-    // position differs or the tab cannot be activated.
-    if (await activateExistingBookTab(primary.entry.book, index)) return true;
-    return queueCardBookOpen(primary.entry.book, index, true, false, null);
+  async function activateCardLocation(plan, state = null) {
+    const { book, index } = plan.entry;
+    const actualIndex = plan.action === 'skip' && plan.current ? plan.current.index : index;
+    state ||= await readCardReaderState();
+    const active = cardActiveSlot(state, book, actualIndex);
+    if (active !== null && plan.action !== 'reopen') return { state, slot: active, index: actualIndex };
+    const candidates = state.tabs.filter((tab) => cardLocationMatches(book, actualIndex, tab.book));
+    if (plan.action === 'skip' && candidates.length === 1) {
+      await sendCardReaderRequest('reader.activateTab', { index: candidates[0].slot });
+    } else {
+      if (plan.action === 'skip' && candidates.length > 1) throw new Error('לא ניתן לזהות באופן חד-משמעי את הכרטיסייה המתאימה.');
+      // An already-open pane can be unreported inside a combined tab. The
+      // ordinary open API may focus it; never navigate it to a made-up index.
+      await sendCardReaderRequest('reader.openBook', cardBookOpenPayload(book, actualIndex, plan.action === 'move'));
+    }
+    const confirmation = await waitForCardReader((next) => cardActiveSlot(next, book, actualIndex));
+    return { state: confirmation.state, slot: confirmation.result, index: actualIndex };
+  }
+
+  async function openCardSideCompanion(base, side) {
+    const baseActive = await activateCardLocation(base);
+    const before = await readCardReaderState();
+    if (cardActiveSlot(before, base.entry.book, baseActive.index) !== baseActive.slot) {
+      throw new Error('הכרטיסייה הפעילה השתנתה לפני הפיצול. הפתיחה נעצרה.');
+    }
+    const index = side.action === 'skip' && side.current ? side.current.index : side.entry.index;
+    const payload = cardBookOpenPayload(side.entry.book, index, false);
+    payload.openInSidePane = true;
+    await sendCardReaderRequest('reader.openBook', payload);
+    const confirmation = await waitForCardReader((next) => cardActiveSlot(next, side.entry.book, index));
+    const slot = confirmation.result;
+    // The host replaces a single top-level tab with a CombinedTab, keeping
+    // the same slot/count and reporting the newly active side pane. If the
+    // base was already split, it can fall back to an ordinary tab instead.
+    const paired = slot === baseActive.slot && confirmation.state.tabs.length === before.tabs.length;
+    return { paired, slot, baseIndex: baseActive.index, sideIndex: index };
+  }
+
+  function cardOpeningUnits(plans, rules, books) {
+    const first = new Map();
+    for (const plan of plans) if (!first.has(plan.entry.bookIndex)) first.set(plan.entry.bookIndex, plan);
+    const pairs = new Map();
+    const companions = new Set();
+    for (const rule of rules) {
+      if (rule.mode !== 'side') continue;
+      const [baseIndex, sideIndex] = rule.bookIndexes;
+      const base = first.get(baseIndex), side = first.get(sideIndex);
+      if (base && side) { pairs.set(base, side); companions.add(side); }
+    }
+    // Only the first position of each paired book belongs to the pair.
+    // Additional positions are ordinary tabs, not extra side panes.
+    return plans.filter((plan) => !companions.has(plan)).map((plan) => ({
+      base: plan, side: pairs.get(plan) || null
+    }));
+  }
+
+  function cardLastReadIndex(book, history) {
+    for (const raw of history) {
+      const candidate = cardReaderBook(raw);
+      if (candidate && sameCardBook(book, candidate)) return candidate.index;
+    }
+    return null;
   }
 
   async function openCard(card, button) {
@@ -5785,8 +5881,9 @@
       return;
     }
     const openId = String(card.id || card.name || 'card');
-    if (activeCardOpenIds.has(openId)) {
-      cardsStatus.textContent = `הכרטיס „${card.name}” כבר בתהליך פתיחה.`;
+    // Every card shares the same active reader target, even across card IDs.
+    if (activeCardOpenIds.size || openingBookId !== null) {
+      cardsStatus.textContent = 'מתבצעת פתיחת ספרים אחרת. יש להמתין לסיומה.';
       return;
     }
     activeCardOpenIds.add(openId);
@@ -5795,180 +5892,118 @@
       button.setAttribute?.('aria-busy', 'true');
     }
     cardsStatus.textContent = `פותח את „${card.name}”…`;
-    logCardEvent('info', 'start', { cardId: openId, bookCount: card.books.length });
-
+    let completed = 0;
+    const layoutFailures = [];
+    const missingHistory = [];
     try {
-      // Enrich identity before opening. This is a non-destructive migration:
-      // unresolved books retain their previous identity and data.
-      const canonicalBooks = await resolveCardBooksCanonical(card.books);
-      const identityChanged = JSON.stringify(canonicalBooks) !== JSON.stringify(card.books);
-      if (identityChanged) {
-        const original = card.books;
-        card.books = canonicalBooks;
-        card.updatedAt = new Date().toISOString();
-        if (!cardsDataQuarantined) {
-          try {
-            await saveCards();
-            logCardEvent('info', 'identity.enriched', { cardId: openId });
-          } catch (error) {
-            card.books = original;
-            logCardEvent('warn', 'identity.saveFailed', hostErrorDetails(error));
-            // Use the enriched in-memory copy for this opening even when storage
-            // is temporarily unavailable.
-            card.books = canonicalBooks;
-          }
-        } else {
-          logCardEvent('info', 'identity.enrichedInMemoryOnly', { cardId: openId });
-        }
-      }
-
-      const entries = card.books.flatMap((book) => book.positionMode === 'fixed'
-        ? book.positions.map((position) => ({
-          book,
-          index: Math.max(0, Math.trunc(Number(position.index) || 0))
-        }))
-        : [{ book, index: null }]);
-
-      let openBooks = [];
-      try { openBooks = await getOpenBooks(); } catch (error) {
-        logCardEvent('warn', 'openState.unavailable', hostErrorDetails(error));
+      // Opening is read-only with respect to saved cards. Canonical identities
+      // are a per-job snapshot; explicit Repair is the only migration action.
+      const books = await resolveCardBooksCanonical(cloneData(card.books));
+      const rules = sanitizeCardLayoutRules(card.layoutRules, books.length);
+      const problem = cardLayoutProblem(rules, books);
+      if (problem) throw new Error(problem);
+      const entries = books.flatMap((book, bookIndex) => book.positionMode === 'last'
+        ? [{ book, bookIndex, index: null, last: true }]
+        : [...new Set((book.positions?.length ? book.positions : [{ index: book.index }])
+            .map((position) => cardPositionIndex(book, position.index)))]
+          .map((index) => ({ book, bookIndex, index, last: false })));
+      const initial = await readCardReaderState();
+      const openBooks = initial.tabs.map((tab) => tab.book).filter(Boolean);
+      const active = initial.current;
+      if (active) {
+        const i = openBooks.findIndex((book) => cardLocationMatches(active, active.index, book));
+        if (i > 0) openBooks.unshift(...openBooks.splice(i, 1));
       }
       const matches = matchOpenBooksToEntries(entries, openBooks);
-      const conflicts = entries.map((entry) => {
+      let history = [];
+      if (entries.some((entry) => entry.last && !matches.has(entry))) {
+        try {
+          const data = unwrapHostResponse(await window.Otzaria.call('history.list', { limit: CARD_OPEN_HISTORY_LIMIT }));
+          if (Array.isArray(data)) history = data;
+        } catch (error) { logCardEvent('warn', 'history.unavailable', hostErrorDetails(error)); }
+      }
+      for (const entry of entries) {
+        if (!entry.last) continue;
         const current = matches.get(entry);
-        const currentIndex = Math.max(0, Math.trunc(Number(current?.index) || 0));
-        return { entry, current, currentIndex, targetIndex: entry.index };
-      }).filter((item) => item.current && item.targetIndex !== null && item.currentIndex !== item.targetIndex);
-
-      let askedDecisions = null;
+        const last = current?.index ?? cardLastReadIndex(entry.book, history);
+        if (last === null || last === undefined) missingHistory.push(entry.book.title);
+        entry.index = cardPositionIndex(entry.book, last);
+      }
+      const conflicts = entries.flatMap((entry) => {
+        const current = matches.get(entry);
+        return current && !entry.last && current.index !== entry.index
+          ? [{ entry, current, currentIndex: current.index, targetIndex: entry.index }] : [];
+      });
+      let decisions = null;
       if (conflicts.length && card.conflictDefault === 'ask') {
-        askedDecisions = await askCardConflicts(conflicts);
-        if (!askedDecisions) {
+        decisions = await askCardConflicts(conflicts);
+        if (!decisions) {
           cardsStatus.textContent = `פתיחת הכרטיס „${card.name}” בוטלה.`;
           return;
         }
       }
-
-      const conflictsByEntry = new Map(conflicts.map((item) => [item.entry, item]));
+      const conflicting = new Set(conflicts.map((item) => item.entry));
       const plans = entries.map((entry) => {
         const current = matches.get(entry);
-        const conflict = conflictsByEntry.get(entry);
-        const action = !current
-          ? 'open'
-          : !conflict
-            ? 'skip'
-            : card.conflictDefault === 'ask'
-              ? askedDecisions.get(entry) || 'skip'
-              : card.conflictDefault;
+        const action = !current ? 'open' : !conflicting.has(entry) ? 'skip'
+          : card.conflictDefault === 'ask' ? decisions.get(entry) || 'skip'
+          : ['skip', 'move', 'reopen'].includes(card.conflictDefault) ? card.conflictDefault : 'skip';
         return { entry, current, action };
       });
-
-      const primary = plans[0] || null;
-      const openable = plans.filter((plan) => ['open', 'move', 'reopen'].includes(plan.action));
-      const layoutRules = sanitizeCardLayoutRules(card.layoutRules, card.books.length);
-      const sideBaseByBook = new Map();
-      for (const rule of layoutRules) {
-        if (rule.mode !== 'side' || rule.bookIndexes.length !== 2) continue;
-        const base = card.books[rule.bookIndexes[0]];
-        const side = card.books[rule.bookIndexes[1]];
-        if (base && side && base !== side) sideBaseByBook.set(side, base);
-      }
-
-      // Keep enough state to continue safely if the visible WebView is suspended
-      // while Otzaria switches to the reader. No book is removed from this job
-      // until its open request is confirmed.
+      const units = cardOpeningUnits(plans, rules, books);
       pendingCardOpenResume = { cardId: openId, cardName: card.name, startedAt: Date.now() };
-      const requestCache = new Map();
-      const queued = [];
-      const lastPromiseByBook = new Map();
-
-      // Open ordinary books immediately. Side companions are chained after the
-      // base has been confirmed so they attach to the intended reader tab.
-      for (const plan of openable) {
-        const baseBook = sideBaseByBook.get(plan.entry.book);
-        let promise;
-        if (baseBook) {
-          const basePlan = plans.find((candidate) => candidate.entry.book === baseBook);
-          let basePromise = lastPromiseByBook.get(baseBook);
-          if (!basePromise && basePlan?.current) {
-            const baseIndex = Math.max(0, Math.trunc(Number(basePlan.current.index) || 0));
-            basePromise = queueCardBookOpen(baseBook, baseIndex, true, false, requestCache);
-            lastPromiseByBook.set(baseBook, basePromise);
-          }
-          if (basePromise) {
-            promise = Promise.resolve(basePromise).then((ok) => ok
-              ? queueCardBookOpen(plan.entry.book, plan.entry.index, plan.action === 'move', true, requestCache)
-              : queueCardBookOpen(plan.entry.book, plan.entry.index, plan.action === 'move', false, requestCache));
-          } else {
-            // Base is also new but not yet dispatched: open it first now.
-            const baseEntry = basePlan?.entry || { book: baseBook, index: null };
-            basePromise = queueCardBookOpen(baseBook, baseEntry.index, basePlan?.action === 'move', false, requestCache);
-            lastPromiseByBook.set(baseBook, basePromise);
-            queued.push({ plan: basePlan || { entry: baseEntry, action: 'open' }, focusOnly: true, dependency: true, promise: basePromise });
-            promise = Promise.resolve(basePromise).then((ok) => ok
-              ? queueCardBookOpen(plan.entry.book, plan.entry.index, plan.action === 'move', true, requestCache)
-              : queueCardBookOpen(plan.entry.book, plan.entry.index, plan.action === 'move', false, requestCache));
-          }
+      logCardEvent('info', 'start', { cardId: openId, entryCount: entries.length, unitCount: units.length });
+      const receipts = [];
+      for (const unit of units) {
+        if (unit.side) {
+          const result = await openCardSideCompanion(unit.base, unit.side);
+          if (!result.paired) layoutFailures.push(`${unit.base.entry.book.title} / ${unit.side.entry.book.title}`);
+          receipts.push({ unit, ...result });
+          completed += 2;
         } else {
-          promise = queueCardBookOpen(plan.entry.book, plan.entry.index, plan.action === 'move', false, requestCache);
+          const result = await activateCardLocation(unit.base);
+          receipts.push({ unit, slot: result.slot, baseIndex: result.index });
+          completed += 1;
         }
-        lastPromiseByBook.set(plan.entry.book, promise);
-        queued.push({ plan, focusOnly: false, promise });
       }
-
-      const results = await Promise.allSettled(queued.map((request) => request.promise));
-      let opened = 0;
-      results.forEach((result, index) => {
-        if (queued[index].focusOnly) return;
-        if (result.status === 'fulfilled' && result.value === true) opened += 1;
-      });
-
-      // Verify the actual host state and retry only books that are genuinely
-      // missing. This catches false/failed RPCs without blindly opening every
-      // book twice.
-      const uniqueBooks = [];
-      for (const book of card.books) {
-        if (!uniqueBooks.some((existing) => sameCardBook(existing, book))) uniqueBooks.push(book);
-      }
-      let missing = await verifyCardBooksOpen(uniqueBooks);
-      if (missing.length) {
-        logCardEvent('warn', 'verify.missing', { cardId: openId, missing: missing.map((book) => book.title) });
-        for (const book of missing) {
-          const firstEntry = entries.find((entry) => sameCardBook(entry.book, book));
-          const baseBook = sideBaseByBook.get(book);
-          if (baseBook) {
-            const baseEntry = entries.find((entry) => sameCardBook(entry.book, baseBook));
-            await queueCardBookOpen(baseBook, baseEntry?.index ?? null, true, false, null);
-            await queueCardBookOpen(book, firstEntry?.index ?? null, true, true, null);
-          } else {
-            await queueCardBookOpen(book, firstEntry?.index ?? null, true, false, null);
-          }
+      // Recheck representative tabs, not the intentionally hidden side pane.
+      // A confirmed pair was observed atomically at its base slot and count;
+      // asking the host to open the side again would create duplicates.
+      const finalState = await readCardReaderState();
+      const missing = receipts.filter(({ unit, baseIndex, sideIndex }) =>
+        !finalState.tabs.some((tab) => cardLocationMatches(unit.base.entry.book, baseIndex, tab.book) ||
+          (unit.side && cardLocationMatches(unit.side.entry.book, sideIndex, tab.book))));
+      const primary = receipts[0];
+      if (primary) {
+        const { unit, baseIndex, sideIndex } = primary;
+        const candidates = finalState.tabs.filter((tab) =>
+          cardLocationMatches(unit.base.entry.book, baseIndex, tab.book) ||
+          (primary.paired && unit.side && cardLocationMatches(unit.side.entry.book, sideIndex, tab.book)));
+        // Prefer the original slot if it still matches; otherwise require a
+        // unique match. Activate the top-level tab without moving either pane.
+        const target = candidates.find((tab) => tab.slot === primary.slot) || (candidates.length === 1 ? candidates[0] : null);
+        if (!target) throw new Error('לא ניתן לאתר בוודאות את הכרטיסייה הראשונה.');
+        const activeSlot = cardActiveSlot(finalState, target.book, target.book.index);
+        if (activeSlot !== target.slot) {
+          await sendCardReaderRequest('reader.activateTab', { index: target.slot });
+          await waitForCardReader((state) => {
+            const baseSlot = cardActiveSlot(state, unit.base.entry.book, baseIndex);
+            if (baseSlot === target.slot) return true;
+            return Boolean(primary.paired && unit.side && cardActiveSlot(state, unit.side.entry.book, sideIndex) === target.slot);
+          });
         }
-        missing = await verifyCardBooksOpen(uniqueBooks);
       }
-
-      // Always focus the first card book after all layout work. According to
-      // the SDK, navigateToPositionIfReused reuses the existing tab, so this is
-      // a focus/navigation request rather than a duplicate opening.
-      const focusOk = await focusPrimaryCardBook(primary, requestCache);
-      pendingCardOpenResume = null;
-
-      const retained = plans.filter((plan) => plan.action === 'skip').length;
-      const handled = Math.min(entries.length, opened + retained);
-      if (!missing.length && focusOk) {
-        cardsStatus.textContent = `הכרטיס „${card.name}” נפתח.`;
-        logCardEvent('info', 'complete', { cardId: openId, handled, entries: entries.length });
-      } else {
-        const failedNames = missing.map((book) => book.title).filter(Boolean).slice(0, 5);
-        cardsStatus.textContent = missing.length
-          ? `הכרטיס נפתח חלקית; לא נפתחו: ${failedNames.join(', ')}${missing.length > failedNames.length ? '…' : ''}.`
-          : `הכרטיס נפתח, אך לא ניתן היה למקד את הספר הראשון.`;
-        logCardEvent('error', 'incomplete', { cardId: openId, missing: failedNames, focusOk });
-      }
+      const notices = [];
+      if (layoutFailures.length) notices.push(`לא ניתן היה לפתוח יחד: ${layoutFailures.join(', ')}. הספרים נפתחו בנפרד.`);
+      if (missing.length) notices.push(`לא אומתו ${missing.length} כרטיסיות בסיום הפתיחה.`);
+      if (missingHistory.length) notices.push(`לא נמצא מיקום אחרון עבור: ${missingHistory.join(', ')}. נפתח בתחילת הספר.`);
+      cardsStatus.textContent = (layoutFailures.length || missing.length
+        ? `הכרטיס „${card.name}” נפתח חלקית.` : `הכרטיס „${card.name}” נפתח.`) + (notices.length ? ' ' + notices.join(' ') : '');
+      logCardEvent(layoutFailures.length || missing.length ? 'warn' : 'info', 'complete', { cardId: openId, completed, layoutFailures, missing: missing.length, missingHistory });
     } catch (error) {
       const details = hostErrorDetails(error);
-      cardsStatus.textContent = `פתיחת הכרטיס „${card.name}” נכשלה (${details.code}).`;
-      logCardEvent('error', 'fatal', { cardId: openId, ...details });
+      cardsStatus.textContent = `פתיחת הכרטיס „${card.name}” ${completed ? 'הושלמה חלקית' : 'נכשלה'} (${completed} מיקומים אומתו). ${error?.message || details.code}`;
+      logCardEvent('error', 'fatal', { cardId: openId, completed, ...details });
     } finally {
       pendingCardOpenResume = null;
       activeCardOpenIds.delete(openId);
@@ -6022,12 +6057,12 @@
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const selected = Array.from(list.querySelectorAll('input:checked'))
-        .map((checkbox) => card.books[Number(checkbox.dataset.index)])
-        .filter(Boolean);
+      const indexes = Array.from(list.querySelectorAll('input:checked'))
+        .map((checkbox) => Number(checkbox.dataset.index));
       dialog.close();
-      if (!selected.length) return;
-      await openCard({ ...card, books: selected }, { disabled: false });
+      const selected = selectCardBooks(card, indexes);
+      if (!selected.books.length) return;
+      await openCard(selected, null);
     });
     dialog.showModal();
   }
@@ -6039,16 +6074,19 @@
       previous = cloneData(cards);
       let updated = 0;
       card.books = card.books.map((book) => {
-        const current = openBooks.find((candidate) => sameCardBook(book, candidate));
-        if (!current) return book;
-        updated += 1;
-        return {
-          ...book,
-          index: current.index,
-          positions: [{ index: current.index }],
-          positionMode: 'fixed'
-        };
+        if (book.positionMode === 'last') return book;
+        const positions = (book.positions || [{ index: book.index }]).map((position) => ({ book, index: position.index, position }));
+        const matches = matchOpenBooksToEntries(positions, openBooks);
+        if (!matches.size) return book;
+        const next = positions.map((entry) => {
+          const current = matches.get(entry);
+          if (!current || current.index === entry.index) return entry.position;
+          updated += 1;
+          return { index: current.index, ...(current.ref ? { ref: current.ref } : {}) };
+        });
+        return { ...book, index: next[0].index, positions: next };
       });
+      if (!updated) { cardsStatus.textContent = 'לא נמצאו מיקומים חדשים לעדכון; מצב מיקום אחרון נשמר.'; return; }
       card.updatedAt = new Date().toISOString();
       await saveCards();
       cardsStatus.textContent = updated
@@ -8560,7 +8598,7 @@
   }
 
   async function openBook(book, button = null) {
-    if (!book || openingBookId !== null) return;
+    if (!book || openingBookId !== null || activeCardOpenIds.size) return;
 
     const identityId = numericBookId(book.id);
     const identity = {
@@ -9660,6 +9698,14 @@
       cardName.value = name;
     }
 
+    const layoutProblem = cardLayoutProblem(editingCardLayoutRules, editingCardBooks);
+    if (layoutProblem) {
+      setCardStatus(layoutProblem, true);
+      advancedCardOptions.classList.remove('hidden');
+      advancedCardOptionsButton.setAttribute('aria-expanded', 'true');
+      renderCardLayoutRules();
+      return;
+    }
     const saveButton = document.getElementById('saveGroupButton');
     const cancelButton = document.getElementById('cancelButton');
     const closeButton = document.getElementById('closeDialogButton');
