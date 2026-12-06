@@ -64,3 +64,9 @@ test('plugin opening must be visible in the host before closing home',async()=>{
   const other=fixture([{isSelf:true},{toolId:'other-plugin'}]);
   assert.equal(await other.ctx.closeHomeAfterNavigation('other-plugin'),true);
 });
+
+test('native-created tabs never recursively request a second tab, including delayed boot',async()=>{
+  const {ctx,calls}=fixture([]);
+  assert.equal(await ctx.handleHomeNewTabRequest({source:'newTabButton',newTabCreated:true}),false);
+  assert.equal(calls.length,0);
+});

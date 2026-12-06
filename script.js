@@ -2891,7 +2891,7 @@
   function handleHomeNewTabRequest(data) {
     const initial = Date.now() < initialHomeOpenUntil;
     markHomeInstanceUsed();
-    if (data?.source !== 'newTabButton' || initial) return Promise.resolve(false);
+    if (data?.source !== 'newTabButton' || data?.newTabCreated === true || initial) return Promise.resolve(false);
     // Serialize rapid clicks. The new instance receives a param, not source,
     // so the event cannot recursively open more tabs.
     const request = homeOpenQueue.then(async () => {
