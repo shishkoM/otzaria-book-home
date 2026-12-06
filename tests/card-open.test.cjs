@@ -65,6 +65,7 @@ function setup({tabs=[],active=-1,history=[],delay=2,failSide=false,neverConfirm
     resolveCardBooksCanonical:async books=>books, cloneData:v=>JSON.parse(JSON.stringify(v)),
     unwrapHostResponse:r=>r?.success===true?r.data:r,
     hostErrorDetails:e=>({code:e?.code||'error'}),logCardEvent(){},setTimeout:f=>queueMicrotask(f),
+    closeHomeAfterNavigation:async()=>true,
     askCardConflicts:async entries=>new Map(entries.map(e=>[e.entry,'skip']))};
   vm.createContext(ctx);vm.runInContext(names.map(fn).join('\n'),ctx);
   return {ctx,tabs,calls,status,get active(){return active;},get historyReads(){return historyReads;},get maxPending(){return maxPending;}};

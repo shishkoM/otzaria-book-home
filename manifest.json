@@ -7,7 +7,7 @@
   "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וזיהוי תמונות תוספים משופר",
   "author": "shishko",
   "entrypoint": "index.html",
-  "minAppVersion": "0.9.98",
+  "minAppVersion": "0.9.99",
   "sdkVersion": "1.x",
   "permissions": [
     "library.books.read",
@@ -39,6 +39,7 @@
       "order": 900,
       "allowOrderBeforeBuiltIns": false,
       "defaultPinned": true,
+      "allowMultipleInstances": true,
       "iconName": "home_24_regular"
     },
     "startup": {

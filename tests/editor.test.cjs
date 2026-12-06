@@ -144,7 +144,7 @@ test('synchronous recovery flush cancels timers and preserves older data on quot
 test('card saves bound retained snapshots and never acknowledge a discarded explicit state', async () => {
   const requests = [], localWrites = [];
   const f = fixture(['saveCards', 'writeCardsSnapshot'], `
-    let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0;
+    let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
     const makeCardsStorageEnvelope = (cards) => ({ cards });
@@ -177,7 +177,7 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
 test('failed older dual-store save cannot roll back a newer queued state, and queue survives failure', async () => {
   const requests = [];
   const f = fixture(['saveCards', 'writeCardsSnapshot'], `
-    let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0;
+    let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
     const makeCardsStorageEnvelope = (cards) => ({ cards });

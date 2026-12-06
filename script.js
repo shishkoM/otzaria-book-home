@@ -210,6 +210,7 @@
   let activeCardsSave = null;
   let pendingCardsSave = null;
   let cardsSaveRevision = 0;
+  let loadedCardsLocalSnapshot = null;
   let cardsFutureStorageBlocked = false;
   let editingCardId = null;
   let editingCardBooks = [];
@@ -1677,6 +1678,7 @@
       contentSearchStatus.textContent = settings.regexEnabled
         ? 'ביטוי Regex נפתח לעריכה באוצריא. בדוק את התחביר ואת הרגישות לאותיות לפני הפעלה; למנועים כללים שונים.'
         : 'החיפוש נפתח באוצריא עם ההיקף והאפשרויות הנתמכות. מיון וקיבוץ נקבעים בהגדרות אוצריא.';
+      await closeHomeAfterNavigation();
     } catch (error) {
       contentSearchStatus.textContent = `${t('לא ניתן לפתוח את החיפוש המובנה של אוצריא.')} ${t(String(error?.message || error))}`;
       console.warn('[book-home] Native search handoff failed', error);
@@ -1873,11 +1875,8 @@
         try {
           const response = await window.Otzaria.call('reader.openBook', payload);
           if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
-          // Keep the search/results intact after opening. Otzaria itself owns
-          // the search mark inside the reader; the plugin must not add manual marks.
-          // when the user returns to the home tab, the original query and settings
-          // remain available in the search panel.
           closeContentSearchHistory();
+          await closeHomeAfterNavigation();
         } catch (error) {
           contentSearchStatus.textContent = 'לא ניתן לפתוח את התוצאה.';
           console.error('[home-page] Content search result could not be opened', error);
@@ -2878,6 +2877,65 @@
     return response?.success === true ? response.data : response;
   }
 
+  // The host routes its + button to the primary instance. The initial
+  // page_opened event belongs to the tab which has just been created; later
+  // requests must open a distinct instance rather than reuse this page.
+  let initialHomeOpenUntil = 0;
+  let homeClosePending = false;
+  let homeOpenQueue = Promise.resolve();
+
+  function markHomeInstanceUsed() {
+    initialHomeOpenUntil = 0;
+  }
+
+  function handleHomeNewTabRequest(data) {
+    const initial = Date.now() < initialHomeOpenUntil;
+    markHomeInstanceUsed();
+    if (data?.source !== 'newTabButton' || initial) return Promise.resolve(false);
+    // Serialize rapid clicks. The new instance receives a param, not source,
+    // so the event cannot recursively open more tabs.
+    const request = homeOpenQueue.then(async () => {
+      try {
+        return unwrapHostResponse(await window.Otzaria.call('plugin.openSelf', {
+          newTab: true, param: { source: 'book-home-new-instance' }
+        })) === true;
+      } catch (error) {
+        console.warn('[book-home] New home tab could not be opened', error);
+        return false;
+      }
+    });
+    homeOpenQueue = request;
+    return request;
+  }
+
+  async function closeHomeAfterNavigation(targetPluginId = null) {
+    if (homeClosePending) return false;
+    homeClosePending = true;
+    try {
+      // Never guess using the title or the active tab: several home tabs can
+      // exist, and the newly opened reader is already active.
+      for (let attempt = 0; attempt < (targetPluginId ? 12 : 1); attempt++) {
+        const state = unwrapHostResponse(await window.Otzaria.call('reader.getCurrentState', {}));
+        const tabs = Array.isArray(state?.openTabs) ? state.openTabs : [];
+        const own = tabs.flatMap((tab, i) => tab?.isSelf === true ? [i] : []);
+        if (own.length !== 1) return false;
+        if (targetPluginId && !tabs.some(tab => tab?.toolId === targetPluginId && tab.isSelf !== true)) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        // Never close an editor with a pending draft or save.
+        if (cardEditor.open || activeCardsSave || pendingCardsSave) return false;
+        return unwrapHostResponse(await window.Otzaria.call('reader.closeTab', { index: own[0] })) === true;
+      }
+      return false;
+    } catch (error) {
+      console.warn('[book-home] Could not close the originating home tab', error);
+      return false;
+    } finally {
+      homeClosePending = false;
+    }
+  }
+
   const HOST_RETRY_DELAYS_MS = Object.freeze([80, 220, 500]);
 
   async function callHostWithRetry(method, params = {}, { retries = 2, isCurrent = () => true } = {}) {
@@ -3236,6 +3294,7 @@
 
     try {
       const raw = localStorage.getItem(CARDS_STORAGE_KEY);
+      loadedCardsLocalSnapshot = raw;
       if (raw != null) {
         const candidate = parseCardsStorageCandidate(JSON.parse(raw), 'local');
         if (candidate) candidates.push(candidate);
@@ -3343,12 +3402,24 @@
   async function writeCardsSnapshot(entry) {
     activeCardsSave = entry;
     try {
+      // Shared local storage is the synchronous cross-instance revision guard.
+      // Do not overwrite a more recent snapshot from another home tab.
+      let latestLocalSnapshot;
+      try { latestLocalSnapshot = localStorage.getItem(CARDS_STORAGE_KEY); }
+      catch (_) { latestLocalSnapshot = undefined; }
+      if (latestLocalSnapshot !== undefined && latestLocalSnapshot !== loadedCardsLocalSnapshot) {
+        const error = new Error('הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית לפני השמירה.');
+        error.code = 'CARD_SAVE_STALE_INSTANCE';
+        throw error;
+      }
       const envelope = makeCardsStorageEnvelope(JSON.parse(entry.serialized));
       let localError = null;
       let sdkError = null;
 
       try {
-        localStorage.setItem(CARDS_STORAGE_KEY, JSON.stringify(envelope));
+        const serialized = JSON.stringify(envelope);
+        localStorage.setItem(CARDS_STORAGE_KEY, serialized);
+        loadedCardsLocalSnapshot = serialized;
       } catch (error) {
         localError = error;
         console.warn('[home-page] Local card backup failed', error);
@@ -6000,6 +6071,7 @@
       cardsStatus.textContent = (layoutFailures.length || missing.length
         ? `הכרטיס „${card.name}” נפתח חלקית.` : `הכרטיס „${card.name}” נפתח.`) + (notices.length ? ' ' + notices.join(' ') : '');
       logCardEvent(layoutFailures.length || missing.length ? 'warn' : 'info', 'complete', { cardId: openId, completed, layoutFailures, missing: missing.length, missingHistory });
+      if (!layoutFailures.length && !missing.length && completed > 0) await closeHomeAfterNavigation();
     } catch (error) {
       const details = hostErrorDetails(error);
       cardsStatus.textContent = `פתיחת הכרטיס „${card.name}” ${completed ? 'הושלמה חלקית' : 'נכשלה'} (${completed} מיקומים אומתו). ${error?.message || details.code}`;
@@ -6445,9 +6517,9 @@
     try {
       // API חדש: פתיחת תוסף אחר דרך PluginPageLauncher.
       // ההרשאה הייעודית היא plugin.open_other.
-      await window.Otzaria.call('plugin.openOther', {
-        pluginId
-      });
+      const response = await window.Otzaria.call('plugin.openOther', { pluginId });
+      if (unwrapHostResponse(response) !== true) throw new Error('plugin.openOther returned false');
+      await closeHomeAfterNavigation(pluginId);
     } catch (error) {
       // Surface the host/API failure directly; no alternate opening route is used.
       showPluginSnack(pluginOpenFailureMessage(error, pluginName));
@@ -7880,6 +7952,7 @@
           const response = await window.Otzaria.call('reader.openBook', cardBookOpenPayload(book, book.index, true));
           if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
           closedHistoryStatus.textContent = '';
+          await closeHomeAfterNavigation();
         } catch (error) {
           closedHistoryStatus.textContent = 'פתיחת הספר נכשלה.';
           button.disabled = false;
@@ -8680,6 +8753,7 @@
       input.value = '';
       clearResults();
       setStatus('');
+      await closeHomeAfterNavigation();
     } catch (error) {
       setStatus('לא ניתן לפתוח את הספר.', true);
       console.error('[home-page] Search result could not be opened', {
@@ -9973,7 +10047,11 @@
     }
   });
 
+  document.addEventListener('pointerdown', markHomeInstanceUsed, true);
+  document.addEventListener('keydown', markHomeInstanceUsed, true);
+
   window.Otzaria.on('plugin.boot', (payload) => {
+    initialHomeOpenUntil = payload?.restore ? 0 : Date.now() + 1500;
     pluginSuspended = false;
     runtimePaused = false;
     window.HomeDiagnostics?.attachSdk?.();
@@ -10000,6 +10078,7 @@
   });
 
   window.Otzaria.on('plugin.page_opened', (data) => {
+    void handleHomeNewTabRequest(data);
     if (data?.openedBy === 'study-links') void receiveStudyLinksTransfer(data);
     pluginSuspended = false;
     resumeRuntimeBackgroundWork();
@@ -10013,6 +10092,7 @@
   });
 
   window.Otzaria.on('plugin.suspended', () => {
+    markHomeInstanceUsed();
     if (pendingCardOpenResume) {
       logCardEvent('info', 'plugin.suspendedDuringOpen', pendingCardOpenResume);
     }
@@ -10028,6 +10108,9 @@
   });
 
   window.Otzaria.on('plugin.resumed', () => {
+    markHomeInstanceUsed();
+    // Another instance may have saved cards while this one was suspended.
+    if (!cardEditor.open && !activeCardsSave && !pendingCardsSave) cardsLoadPromise = loadCards();
     pluginSuspended = false;
     resumeRuntimeBackgroundWork();
     void resumeContentSearchPresentation();
