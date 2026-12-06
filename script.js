@@ -2877,35 +2877,40 @@
     return response?.success === true ? response.data : response;
   }
 
-  // The host routes its + button to the primary instance. The initial
-  // page_opened event belongs to the tab which has just been created; later
-  // requests must open a distinct instance rather than reuse this page.
-  let initialHomeOpenUntil = 0;
+  // The unmodified host delivers the same event for a newly created primary
+  // tab and for focusing an existing primary. Consume the first opening of a
+  // fresh document, never a time window. A restored or interacted-with tab
+  // is already established. Explicit requests do not pass through this gate.
+  let homeFirstOpenPending = true;
   let homeClosePending = false;
-  let homeOpenQueue = Promise.resolve();
 
   function markHomeInstanceUsed() {
-    initialHomeOpenUntil = 0;
+    homeFirstOpenPending = false;
+  }
+
+  async function requestNewHomeTab() {
+    markHomeInstanceUsed();
+    try {
+      // Start every request immediately. The host may suspend this WebView
+      // before its RPC response arrives; waiting on a previous response
+      // would prevent subsequent native + requests reaching the host.
+      const result = unwrapHostResponse(await window.Otzaria.call('plugin.openSelf', {
+        newTab: true, param: { source: 'book-home-new-instance' }
+      }));
+      if (result !== true) throw new Error('plugin.openSelf returned false');
+      return true;
+    } catch (error) {
+      console.warn('[book-home] New home tab could not be opened', error);
+      showPluginSnack(t('לא ניתן לפתוח דף בית נוסף. יש לבדוק את תמיכת גרסת אוצריא במופעים מרובים.'));
+      return false;
+    }
   }
 
   function handleHomeNewTabRequest(data) {
-    const initial = Date.now() < initialHomeOpenUntil;
+    const initial = homeFirstOpenPending;
     markHomeInstanceUsed();
-    if (data?.source !== 'newTabButton' || data?.newTabCreated === true || initial) return Promise.resolve(false);
-    // Serialize rapid clicks. The new instance receives a param, not source,
-    // so the event cannot recursively open more tabs.
-    const request = homeOpenQueue.then(async () => {
-      try {
-        return unwrapHostResponse(await window.Otzaria.call('plugin.openSelf', {
-          newTab: true, param: { source: 'book-home-new-instance' }
-        })) === true;
-      } catch (error) {
-        console.warn('[book-home] New home tab could not be opened', error);
-        return false;
-      }
-    });
-    homeOpenQueue = request;
-    return request;
+    if (data?.source !== 'newTabButton' || initial) return Promise.resolve(false);
+    return requestNewHomeTab();
   }
 
   async function closeHomeAfterNavigation(targetPluginId = null) {
@@ -10047,11 +10052,12 @@
     }
   });
 
+  document.getElementById('open-new-home')?.addEventListener('click', () => { void requestNewHomeTab(); });
   document.addEventListener('pointerdown', markHomeInstanceUsed, true);
   document.addEventListener('keydown', markHomeInstanceUsed, true);
 
   window.Otzaria.on('plugin.boot', (payload) => {
-    initialHomeOpenUntil = payload?.restore ? 0 : Date.now() + 1500;
+    if (payload?.restore) markHomeInstanceUsed();
     pluginSuspended = false;
     runtimePaused = false;
     window.HomeDiagnostics?.attachSdk?.();

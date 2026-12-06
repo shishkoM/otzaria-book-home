@@ -491,3 +491,18 @@ test('card and plugin plus controls keep distinct ownership across every render 
  h.api.setHiddenPlugins([]);verify(false);
  h.api.renderCards();verify(false);
 });
+
+test('actual registered native plus handler opens further home tabs and direct UI button uses the same API', async t => {
+ const h=setup(t, {'plugin.openSelf': () => Promise.resolve({success:true,data:true})});
+ const event=h.handlers.get('plugin.page_opened');
+ assert.equal(typeof event,'function');
+ event({source:'newTabButton'});
+ assert.equal(h.calls.filter(c=>c.method==='plugin.openSelf').length,0);
+ event({source:'newTabButton'});
+ event({source:'newTabButton'});
+ assert.equal(h.calls.filter(c=>c.method==='plugin.openSelf').length,2);
+ event({param:{source:'book-home-new-instance'}});
+ h.w.document.getElementById('open-new-home').click();
+ assert.equal(h.calls.filter(c=>c.method==='plugin.openSelf').length,3);
+ await settle();
+});
