@@ -143,6 +143,9 @@ const fs = require('node:fs');
     await icons.waitForSelector('.plugin-shortcut-icon[data-icon-source="fluent"]');
     assert.equal(await icons.locator('script[src="assets/tool-icons/catalog.js"]').count(), 1);
     await icons.evaluate(() => document.fonts.ready);
+    const frame = icons.locator('.plugin-shortcut-icon').first();
+    assert.equal(await frame.evaluate(n => getComputedStyle(n).borderTopWidth), '0px');
+    assert.equal(await frame.evaluate(n => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
     const iconData = await icons.locator('.plugin-shortcut-icon').evaluateAll(nodes => nodes.slice(0, 6).map(node => ({
       source: node.dataset.iconSource, name: node.dataset.iconName,
       glyph: node.firstElementChild.textContent, color: getComputedStyle(node.firstElementChild).color,
@@ -153,10 +156,10 @@ const fs = require('node:fs');
     assert.ok(iconData[0].mask.includes('data:image/svg+xml'));
     assert.ok(iconData[1].glyph.codePointAt(0) > 0);
     assert.notEqual(iconData[1].glyph, iconData[2].glyph);
-    assert.equal(iconData[1].color, 'rgb(150, 102, 0)');
-    assert.equal(iconData[0].background, 'rgb(150, 102, 0)');
-    assert.equal(await icons.evaluate(() => document.fonts.check('28px HomeFluentRegular')), true);
-    assert.equal(await icons.evaluate(() => document.fonts.check('28px HomeFluentFilled')), true);
+    assert.equal(iconData[1].color, 'rgb(137, 86, 9)');
+    assert.equal(iconData[0].background, 'rgb(137, 86, 9)');
+    assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentRegular')), true);
+    assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentFilled')), true);
     await icons.evaluate(() => document.documentElement.dataset.themeMode = 'dark');
     assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(233, 193, 92)');
     await icons.evaluate(() => {
