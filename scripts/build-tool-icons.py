@@ -61,7 +61,11 @@ def fluent_assets(names):
         (OUT / "LICENSE-Fluent.txt").write_bytes(archive.extractfile("LICENSE").read())
         for family, items in sorted(names.items()):
             font_name = "FluentSystemIcons-" + family.title()
-            font = TTFont(io.BytesIO(archive.extractfile("fonts/" + font_name + ".ttf").read()), recalcTimestamp=False)
+            candidates = [member for member in archive.getmembers()
+                          if member.isfile() and member.name.rsplit("/", 1)[-1].lower() == (font_name + ".ttf").lower()]
+            if len(candidates) != 1:
+                raise ValueError(f"Expected one {font_name}.ttf, found {[m.name for m in candidates]}; font archive paths: {[m.name for m in archive.getmembers() if m.name.lower().endswith(('.ttf', '.otf'))]}")
+            font = TTFont(io.BytesIO(archive.extractfile(candidates[0]).read()), recalcTimestamp=False)
             missing = set(items.values()) - set(font.getBestCmap())
             if missing:
                 raise ValueError(f"{font_name}: missing {len(missing)} host codepoints")
