@@ -4,7 +4,7 @@
   "name": "דף הבית",
   "version": "0.1.5",
   "stability": "beta",
-  "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וזיהוי תמונות תוספים משופר",
+  "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וסמלי הכלים המקוריים בזהב",
   "author": "shishko",
   "entrypoint": "index.html",
   "minAppVersion": "0.9.98",
@@ -16,7 +16,6 @@
     "reader.toolbar",
     "history.read",
     "search.fulltext.read",
-    "network.access",
     "app.startup_contributions",
     "navigation.write",
     "plugin.open_other",
@@ -27,12 +26,6 @@
     "events.subscribe:plugin.permissions_changed",
     "events.subscribe:theme.changed"
   ],
-  "network": {
-    "enabled": true,
-    "allowlist": [
-      "https://otzaria.org"
-    ]
-  },
   "contributes": {
     "toolTab": {
       "title": "דף הבית",

@@ -40,7 +40,7 @@ const fs = require('node:fs');
     });
     await page.goto(pathToFileURL(path.join(__dirname, '..', 'index.html')).href);
     await page.evaluate(() => {
-      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: [], app: { language: 'he', version: '0.9.98' } });
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: [], app: { language: 'he', version: '0.9.98.3' } });
     });
     await page.locator('#book-search').fill('old');
     await page.waitForFunction(() => document.querySelector('#results .result-title')?.textContent === 'old');
@@ -84,7 +84,8 @@ const fs = require('node:fs');
       window.__calls = [];
       window.__probes = [];
       window.__aborts = 0;
-      const installed = Array.from({ length: 30 }, (_, index) => ({ pluginId: `plugin-${index}`, name: `Plugin ${index}`, enabled: true, showInTools: true }));
+      const iconNames = ['book_24_regular', 'fluent:book_24_regular', 'map_24_filled', 'otzaria:book_24_regular', 'puzzle_piece_24_regular', 'unknown_24_regular'];
+      const installed = Array.from({ length: 30 }, (_, index) => ({ pluginId: `plugin-${index}`, name: `Plugin ${index}`, toolTabIconName: iconNames[index % iconNames.length], enabled: true, showInTools: true }));
       const catalog = installed.map((plugin, index) => ({ ...plugin, image: index < 20 ? `/image-${index}.webp` : null }));
       window.__installed = installed;
       window.Image = class {
@@ -118,9 +119,9 @@ const fs = require('node:fs');
     });
     await icons.goto(pathToFileURL(path.join(__dirname, '..', 'index.html')).href);
     await icons.evaluate(() => {
-      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98' } });
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98.3' } });
     });
-    await icons.waitForFunction(() => window.__probes.length === 4);
+    await icons.waitForFunction(() => document.querySelectorAll(".plugin-shortcut").length === 30);
     assert.equal(await icons.locator('.plugin-shortcut').count(), 30);
     const assertPlusOwnership = async (hasHiddenPlugins) => {
       assert.equal(await icons.locator('#card-shortcuts > #add-card-wrap > #add-card').count(), 1);
@@ -139,30 +140,34 @@ const fs = require('node:fs');
     await icons.locator('#cancelButton').click();
     await icons.waitForFunction(() => !document.querySelector('#groupDialog').open);
     await assertPlusOwnership(false);
-    assert.equal(await icons.evaluate(() => window.__calls.filter((call) => call.method === 'network.fetchStream').length), 0, 'known image:null records do not refresh the catalog within TTL');
+    await icons.evaluate(() => document.fonts.ready);
+    const iconData = await icons.locator('.plugin-shortcut-icon').evaluateAll(nodes => nodes.slice(0, 6).map(node => ({
+      source: node.dataset.iconSource, name: node.dataset.iconName,
+      glyph: node.firstElementChild.textContent, color: getComputedStyle(node.firstElementChild).color,
+      background: getComputedStyle(node.firstElementChild).backgroundColor,
+      mask: getComputedStyle(node.firstElementChild).maskImage
+    })));
+    assert.deepEqual(iconData.map(x => x.source), ['otzaria', 'fluent', 'fluent', 'otzaria', 'fluent', 'host-tool-icon-fallback']);
+    assert.ok(iconData[0].mask.includes('data:image/svg+xml'));
+    assert.ok(iconData[1].glyph.codePointAt(0) > 0);
+    assert.notEqual(iconData[1].glyph, iconData[2].glyph);
+    assert.equal(iconData[1].color, 'rgb(150, 102, 0)');
+    assert.equal(iconData[0].background, 'rgb(150, 102, 0)');
+    assert.equal(await icons.evaluate(() => document.fonts.check('28px HomeFluentRegular')), true);
+    assert.equal(await icons.evaluate(() => document.fonts.check('28px HomeFluentFilled')), true);
+    await icons.evaluate(() => document.documentElement.dataset.themeMode = 'dark');
+    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(233, 193, 92)');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
-    });
-    await icons.waitForFunction(() => window.__aborts === 4);
-    assert.equal(await icons.evaluate(() => window.__probes.length), 4, 'suspend does not pump queued probes');
-    await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.resumed']) callback();
     });
-    await icons.waitForFunction(() => window.__probes.length === 8);
-    await icons.evaluate(() => {
-      for (const probe of window.__probes.slice(4, 8)) probe.onload();
-    });
-    await icons.waitForFunction(() => document.querySelectorAll('.plugin-loaded-image').length === 4);
-    assert.equal(await icons.evaluate(() => window.__calls.filter((call) => call.method === 'network.fetchStream').length), 0);
-    await icons.evaluate(() => {
-      for (const callback of window.__handlers['plugin.suspended']) callback();
-    });
-    // Hidden preferences must be independent of installation/launch and the
-    // image scheduler must fetch even a non-intersecting display:none tile.
+    assert.equal(await icons.evaluate(() => window.__probes.length), 0);
+    assert.equal(await icons.evaluate(() => window.__calls.filter(call => call.method === 'network.fetchStream' || call.args?.key?.startsWith('home_page_plugin_icon_')).length), 0);
+    // Hidden preferences and both plus buttons must preserve their ownership.
     await icons.evaluate(() => localStorage.setItem('home_page_hidden_plugins_v1', JSON.stringify(['id:plugin-19'])));
     await icons.reload();
     await icons.evaluate(() => {
-      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98' } });
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98.3' } });
     });
     await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut').length === 30);
     const hidden19 = icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"]');
@@ -176,13 +181,8 @@ const fs = require('node:fs');
     assert.equal(await icons.locator('#hiddenPluginsDialog').isVisible(), true);
     await icons.locator('#hiddenPluginsCancelButton').click();
     await assertPlusOwnership(true);
-    await icons.waitForFunction(() => {
-      for (const probe of window.__probes) {
-        if (!probe.__settled && probe.onload) { probe.__settled = true; probe.onload(); }
-      }
-      return !!document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-19"] .plugin-loaded-image');
-    });
-    assert.ok(await icons.evaluate(() => window.__probes.some(p => p.url.includes('/image-19.webp'))));
+    assert.equal(await hidden19.locator('.plugin-native-glyph').count(), 1);
+    assert.equal(await icons.evaluate(() => window.__probes.length), 0);
     const originalHiddenIcon = await hidden19.locator('.plugin-shortcut-icon').elementHandle();
     await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
     await icons.getByRole('menuitem', { name: 'הסתר תוסף זה' }).click();
@@ -214,7 +214,7 @@ const fs = require('node:fs');
     await icons.waitForFunction(() => document.querySelectorAll('.plugin-shortcut-wrap[data-user-hidden="true"]').length === 1);
     await icons.reload();
     await icons.evaluate(() => {
-      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98' } });
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: ['network.access'], app: { language: 'he', version: '0.9.98.3' } });
     });
     await icons.waitForFunction(() => document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"][data-user-hidden="true"]'));
     await icons.evaluate(() => {
@@ -223,8 +223,17 @@ const fs = require('node:fs');
     });
     await icons.waitForFunction(() => !document.querySelector('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"]'));
     await assertPlusOwnership(false);
+    const changed = icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon');
+    const beforeChange = await changed.elementHandle();
+    await icons.evaluate(() => {
+      window.__installed.find(p => p.pluginId === 'plugin-1').toolTabIconName = 'fluent:home_24_filled';
+      for (const callback of window.__handlers['plugin.resumed']) callback();
+    });
+    await icons.waitForFunction(() => document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')?.dataset.iconName === 'home_24_filled');
+    assert.equal(await beforeChange.evaluate(node => node === document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')), true);
+    assert.equal(await icons.evaluate(() => window.__calls.filter(call => call.method === 'network.fetchStream' || call.args?.key?.startsWith('home_page_plugin_icon_')).length), 0);
     await icons.close();
     assert.deepEqual(errors, []);
-    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; image concurrency 4, suspend abort/resume and negative catalog TTL; hidden plugin persistence, background icon loading, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
+    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; offline gold tool icons, exact namespace precedence and no Store image work; hidden plugin persistence, local icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

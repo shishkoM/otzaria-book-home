@@ -4,37 +4,14 @@
   const MIN_QUERY_LENGTH = 2;
   const SEARCH_LIMIT = 10;
   const SEARCH_DELAY_MS = 220;
-  const PLUGIN_CATALOG_URL = 'https://otzaria.org/api/plugins';
-  const PLUGIN_STORE_DEFAULT_IMAGE_URL = 'https://otzaria.org/logo.webp';
-  const PLUGIN_ICON_REFRESH_TOKEN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const PLUGIN_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
-  const PLUGIN_CATALOG_FAILURE_RETRY_MS = 30000;
-  const PLUGIN_CATALOG_CACHE_KEY = 'home_page_plugin_icon_catalog_v1';
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
   let hiddenPluginPreferencesLoaded = false;
   let hiddenPluginPreferencesPromise = null;
   let hiddenPluginPreferencesSaving = false;
-  const PLUGIN_ICON_LAST_FULL_REFRESH_KEY = 'home_page_plugin_icon_last_full_refresh_v1';
-  const PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS = 10 * 24 * 60 * 60 * 1000;
   const DEFAULT_PLUGIN_ICON = 'assets/fluent-icons/puzzle_piece_24_regular.svg';
-  const PLUGIN_IMAGE_MAX_CONCURRENT = 4;
-  const PLUGIN_IMAGE_LOAD_TIMEOUT_MS = 6500;
-  const PLUGIN_IMAGE_CACHE_LIMIT = 128;
-  const PLUGIN_IMAGE_QUEUE_LIMIT = 64;
-  const pluginImageLoads = new Map();
-  const pluginImageQueue = [];
-  const pluginImageAborters = new Set();
-  let pluginImageActiveLoads = 0;
-  let pluginImageGeneration = 0;
-  let pluginIconObserver = null;
-  let pluginImagesAllowed = false;
-  let pluginCatalogRequest = null;
-  let pluginCatalogRequestGeneration = -1;
-  let pluginCatalogRetryAfter = 0;
   let pluginInstalledSyncPromise = null;
-  let pluginInstalledSyncPending = null;
-  let activePluginCatalogIterator = null;
+  let pluginInstalledSyncPending = false;
   const CARDS_STORAGE_KEY = 'home_page_cards_v1';
   const CARDS_SCHEMA_VERSION = 2;
   const CARDS_QUARANTINE_KEY = 'home_page_cards_quarantine_v1';
@@ -622,7 +599,7 @@
   let closedHistoryBooks = [];
   let closedHistoryVisibleLimit = 10;
   let pluginSuspended = false;
-  let pluginCatalogLoadSequence = 0;
+  let pluginListLoadSequence = 0;
   // Plugin shortcuts/icons are initialized once per home-page WebView lifetime.
   // Merely focusing/resuming the plugin must never rebuild the icon DOM: doing
   // so briefly exposes fallbacks and causes the visible icon flash.
@@ -630,13 +607,13 @@
   let pluginShortcutsInitializationPromise = null;
   let pluginShortcutsInitializationGeneration = -1;
 
-  function initializeInstalledPluginShortcutsOnce({ allowNetwork = true } = {}) {
+  function initializeInstalledPluginShortcutsOnce() {
     if (!runtimeBackgroundActive() || pluginShortcutsInitializedThisInstance) return Promise.resolve();
     if (pluginShortcutsInitializationPromise && pluginShortcutsInitializationGeneration === runtimeGeneration) {
       return pluginShortcutsInitializationPromise;
     }
     const generation = runtimeGeneration;
-    const request = loadInstalledPluginShortcuts({ allowNetwork }).then((loaded) => {
+    const request = loadInstalledPluginShortcuts().then((loaded) => {
       if (generation === runtimeGeneration && loaded) pluginShortcutsInitializedThisInstance = true;
     }).catch((error) => {
       if (generation === runtimeGeneration && runtimeBackgroundActive()) console.warn('[home-page] Plugin initialization failed', error);
@@ -6256,125 +6233,49 @@
     }
   }
 
-  function withPluginIconRefresh(url) {
-    const value = String(url || '').trim();
-    if (!value) return null;
-    const separator = value.includes('?') ? '&' : '?';
-    return `${value}${separator}bookHomeIconRefresh=${encodeURIComponent(PLUGIN_ICON_REFRESH_TOKEN)}`;
+  // Resolve exactly as Otzaria's pluginIconFromName does. The host reports
+  // the actual tool icon name, including the host's own puzzle fallback.
+  // Never guess from a plugin's name, Store image, or filename.
+  function resolveInstalledToolIcon(reportedName, hostVersion = contentSearchHostVersion) {
+    const catalog = window.BOOK_HOME_TOOL_ICONS;
+    const raw = typeof reportedName === 'string' ? reportedName : '';
+    const match = /^(?:(otzaria|fluent):)?([a-z0-9_]+_24_(regular|filled|light))$/.exec(raw);
+    if (!catalog || !match) return null;
+    const [, prefix, name, variant] = match;
+    const version = String(hostVersion || '').split('+')[0];
+    const legacy = /^0\.9\.98(?:\.[01])?$/.test(version);
+    if (prefix !== 'fluent') {
+      const sprites = catalog.otzaria?.[legacy ? 'legacy' : 'current'];
+      const original = Object.hasOwn(sprites || {}, name) ? name :
+        (!legacy && Object.hasOwn(catalog.aliases || {}, name) ? catalog.aliases[name] : '');
+      const svg = original && Object.hasOwn(sprites || {}, original) ? sprites[original] : null;
+      if (svg) return { kind: 'otzaria', name: original, svg };
+      if (prefix === 'otzaria') return null;
+    }
+    const glyphs = catalog.fluent?.[variant];
+    const codepoint = Object.hasOwn(glyphs || {}, name) ? glyphs[name] : null;
+    return Number.isInteger(codepoint) && codepoint > 0 && codepoint <= 0x10ffff
+      ? { kind: 'fluent', name, variant, codepoint } : null;
   }
 
-  function absolutePluginImage(image) {
-    const value = String(image || '').trim();
-    if (!value) return null;
-    if (value.startsWith('https://otzaria.org/')) return value;
-    if (value.startsWith('/')) return `https://otzaria.org${value}`;
-    return null;
-  }
-
-  function bundledPluginIcons() {
-    const plugins = window.BUNDLED_PLUGIN_ICONS?.plugins;
-    return plugins && typeof plugins === 'object' ? plugins : {};
-  }
-
-  function renderNativePluginIcon(container, iconAsset = DEFAULT_PLUGIN_ICON, source = null) {
-    container.replaceChildren();
+  function renderInstalledPluginToolIcon(container, installedPlugin) {
+    const reported = typeof installedPlugin?.toolTabIconName === 'string' ? installedPlugin.toolTabIconName : '';
+    const icon = resolveInstalledToolIcon(reported);
     const glyph = document.createElement('span');
-    glyph.className = 'plugin-native-icon';
     glyph.setAttribute('aria-hidden', 'true');
-    glyph.style.setProperty('--plugin-icon-url', `url("${iconAsset}")`);
-    container.append(glyph);
-    container.dataset.iconPriority = '1';
-    container.dataset.iconSource = source || (iconAsset === DEFAULT_PLUGIN_ICON ? 'bundled-puzzle' : 'bundled-tool-icon');
+    if (icon?.kind === 'fluent') {
+      glyph.className = 'plugin-native-glyph plugin-native-glyph--' + icon.variant;
+      glyph.textContent = String.fromCodePoint(icon.codepoint);
+    } else {
+      glyph.className = 'plugin-native-icon';
+      const url = icon?.svg ? 'data:image/svg+xml,' + encodeURIComponent(icon.svg) : DEFAULT_PLUGIN_ICON;
+      glyph.style.setProperty('--plugin-icon-url', `url("${url}")`);
+    }
+    container.replaceChildren(glyph);
+    container.dataset.iconSource = icon?.kind || 'host-tool-icon-fallback';
+    container.dataset.iconName = icon?.name || 'puzzle_piece_24_regular';
+    container.dataset.reportedIconName = reported;
     updateHiddenPluginPreview(container);
-  }
-
-  function normalizeToolIconName(value) {
-    return String(value || '')
-      .trim()
-      .replace(/^ic_fluent_/i, '')
-      .replace(/\.(svg|png|webp)$/i, '')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .toLowerCase();
-  }
-
-  function safeHostToolIconDataUrl(installedPlugin) {
-    for (const candidate of [
-      installedPlugin?.toolTabIconDataUrl,
-      installedPlugin?.toolIconDataUrl,
-      installedPlugin?.iconDataUrl
-    ]) {
-      const value = String(candidate || '').trim();
-      if (/^data:image\/(?:svg\+xml|png|webp);/i.test(value)) return value;
-    }
-    return null;
-  }
-
-  function probeBundledToolIcon(container, iconName) {
-    const normalized = normalizeToolIconName(iconName);
-    if (!normalized || normalized === 'puzzle_piece_24_regular') return;
-    const candidate = `assets/fluent-icons/${normalized}.svg`;
-    const probe = new Image();
-    probe.alt = '';
-    probe.addEventListener('load', () => {
-      if (!container.isConnected || Number(container.dataset.iconPriority || 0) > 1) return;
-      renderNativePluginIcon(container, candidate, 'bundled-host-tool-icon');
-    }, { once: true });
-    probe.src = candidate;
-  }
-
-  function renderInstalledPluginToolIcon(container, installedPlugin, pluginName) {
-    const iconName = String(installedPlugin?.toolTabIconName || '').trim() || 'puzzle_piece_24_regular';
-    const dataUrl = safeHostToolIconDataUrl(installedPlugin);
-    if (dataUrl) {
-      renderNativePluginIcon(container, dataUrl, 'host-tool-icon-data');
-      return;
-    }
-
-    const internalIcon = pluginIconAsset(iconName, pluginName);
-    renderNativePluginIcon(
-      container,
-      internalIcon,
-      internalIcon === DEFAULT_PLUGIN_ICON ? 'host-tool-icon-fallback' : 'bundled-host-tool-icon'
-    );
-
-    // If Otzaria reports a Fluent icon name that is already bundled but was not
-    // present in the generated lookup table, discover it locally without any
-    // network request. The current icon stays visible until the probe succeeds.
-    if (internalIcon === DEFAULT_PLUGIN_ICON) probeBundledToolIcon(container, iconName);
-  }
-
-  function pluginIconAsset(iconName, pluginName) {
-    const bundled = bundledPluginIcons();
-    const normalizedPluginName = String(pluginName || '').trim();
-    const requestedIconName = String(iconName || '').trim();
-
-    // אחרי שניסינו את תמונת החנות, העדיפות היא לסמל שאוצריא עצמה
-    // מציגה ב"כלים" (toolTabIconName). זהו מקור האמת לסמל הכלי.
-    if (requestedIconName) {
-      for (const entry of Object.values(bundled)) {
-        if (entry?.iconName === requestedIconName && entry?.icon) {
-          return entry.icon;
-        }
-      }
-    }
-
-    // תאימות לאחור: אם אין לנו עדיין את סמל הכלים בחבילה המקומית,
-    // נסה מיפוי מקומי לפי שם התוסף.
-    const byName = bundled[normalizedPluginName];
-    if (byName?.icon) {
-      return byName.icon;
-    }
-
-    const normalizedLookupName = normalizePluginCatalogName(normalizedPluginName);
-    if (normalizedLookupName) {
-      for (const [bundledName, entry] of Object.entries(bundled)) {
-        if (normalizePluginCatalogName(bundledName) === normalizedLookupName && entry?.icon) {
-          return entry.icon;
-        }
-      }
-    }
-
-    return DEFAULT_PLUGIN_ICON;
   }
 
   let pluginSnackTimer = null;
@@ -6772,437 +6673,6 @@
     return true;
   }
 
-  function normalizePluginCatalogName(value) {
-    return String(value || '')
-      .normalize('NFKC')
-      .replace(/[\u0591-\u05C7]/g, '')
-      .replace(/[״“”„"'׳`´’‘]/g, '')
-      .replace(/[‐‑‒–—−_-]+/g, ' ')
-      .replace(/\+/g, ' plus ')
-      .replace(/[()[\]{}:;,.!?/\\|]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLocaleLowerCase('he');
-  }
-
-  function catalogPluginIndexes(catalog) {
-    const byName = new Map();
-    const byNormalizedName = new Map();
-    const byStableId = new Map();
-
-    for (const plugin of Array.isArray(catalog) ? catalog : []) {
-      const name = String(plugin?.name || '').trim();
-      if (name && !byName.has(name)) byName.set(name, plugin);
-
-      const normalizedName = normalizePluginCatalogName(name);
-      if (normalizedName && !byNormalizedName.has(normalizedName)) {
-        byNormalizedName.set(normalizedName, plugin);
-      }
-
-      // The public catalogue currently exposes a server-side id/slug, while
-      // future versions may also expose the manifest/plugin id. Index every
-      // explicitly named stable-id field, but never assume a server id equals
-      // an Otzaria manifest id unless the values actually match.
-      for (const candidate of [
-        plugin?.pluginId,
-        plugin?.manifestId,
-        plugin?.packageId,
-        plugin?.id,
-        plugin?.slug
-      ]) {
-        const key = String(candidate || '').trim();
-        if (key && !byStableId.has(key)) byStableId.set(key, plugin);
-      }
-    }
-
-    return { byName, byNormalizedName, byStableId };
-  }
-
-  function findCatalogPlugin(installedPlugin, indexes) {
-    const pluginId = String(installedPlugin?.pluginId || '').trim();
-    if (pluginId) {
-      const idMatch = indexes.byStableId.get(pluginId);
-      if (idMatch) return idMatch;
-    }
-
-    const name = String(installedPlugin?.name || '').trim();
-    if (name) {
-      const exact = indexes.byName.get(name);
-      if (exact) return exact;
-
-      const normalized = normalizePluginCatalogName(name);
-      if (normalized) {
-        const normalizedMatch = indexes.byNormalizedName.get(normalized);
-        if (normalizedMatch) return normalizedMatch;
-      }
-    }
-
-    return null;
-  }
-
-  function compactPluginCatalog(catalog) {
-    return (Array.isArray(catalog) ? catalog : []).map((plugin) => ({
-      id: String(plugin?.id || '').trim() || null,
-      pluginId: String(plugin?.pluginId || '').trim() || null,
-      manifestId: String(plugin?.manifestId || '').trim() || null,
-      packageId: String(plugin?.packageId || '').trim() || null,
-      slug: String(plugin?.slug || '').trim() || null,
-      name: String(plugin?.name || '').trim(),
-      image: String(plugin?.image || '').trim() || null
-    })).filter((plugin) => plugin.name);
-  }
-
-  function cacheCatalogForInstalled(catalog, installed) {
-    const result = compactPluginCatalog(catalog);
-    const indexes = catalogPluginIndexes(result);
-    for (const plugin of installed) {
-      if (!findCatalogPlugin(plugin, indexes)) result.push({
-        pluginId: String(plugin.pluginId || ''), name: String(plugin.name || ''), image: null
-      });
-    }
-    return result;
-  }
-
-  function pluginCatalogVisualCandidates(catalogPlugin) {
-    if (!catalogPlugin || typeof catalogPlugin !== 'object') return [];
-
-    // Store image has absolute priority. If the store explicitly has no image
-    // (image:null), do not waste time probing screenshots or a missing image
-    // endpoint: immediately fall back to the icon Otzaria shows in Tools.
-    const declaredImage = String(catalogPlugin?.image || '').trim();
-    const url = absolutePluginImage(declaredImage);
-    return url ? [withPluginIconRefresh(url)] : [];
-  }
-
-  function pluginImageWorkActive() {
-    return pluginImagesAllowed && runtimeBackgroundActive();
-  }
-
-  function trimPluginImageCache() {
-    for (const [key, entry] of pluginImageLoads) {
-      if (pluginImageLoads.size <= PLUGIN_IMAGE_CACHE_LIMIT) break;
-      if (!entry.pending) pluginImageLoads.delete(key);
-    }
-  }
-
-  function pumpPluginImageQueue() {
-    while (pluginImageWorkActive() && pluginImageActiveLoads < PLUGIN_IMAGE_MAX_CONCURRENT && pluginImageQueue.length) {
-      const entry = pluginImageQueue.shift();
-      if (entry.generation !== pluginImageGeneration || !entry.consumers.some((current) => current())) {
-        entry.reject(new Error('Plugin image request was superseded'));
-        continue;
-      }
-      pluginImageActiveLoads += 1;
-      void probePluginImage(entry.url).then(entry.resolve, entry.reject).finally(() => {
-        pluginImageActiveLoads = Math.max(0, pluginImageActiveLoads - 1);
-        pumpPluginImageQueue();
-        scheduleVisiblePluginImages();
-      });
-    }
-  }
-
-  function probePluginImage(url) {
-    return new Promise((resolve, reject) => {
-      const probe = new Image();
-      probe.alt = '';
-      probe.decoding = 'async';
-      try { probe.fetchPriority = 'high'; } catch {}
-      let settled = false;
-      const finish = (callback, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        pluginImageAborters.delete(abort);
-        probe.onload = null;
-        probe.onerror = null;
-        callback(value);
-      };
-      const abort = () => {
-        finish(reject, new Error('Plugin image request paused'));
-        try { probe.src = ''; } catch {}
-      };
-      const timer = setTimeout(() => {
-        finish(reject, new Error('Plugin image request timed out'));
-        try { probe.src = ''; } catch {}
-      }, PLUGIN_IMAGE_LOAD_TIMEOUT_MS);
-      pluginImageAborters.add(abort);
-      probe.onload = async () => {
-        // Preserve the WebView2 decode/paint workaround until tested there.
-        try { if (typeof probe.decode === 'function') await probe.decode(); } catch {}
-        finish(resolve, url);
-      };
-      probe.onerror = () => finish(reject, new Error('Plugin image request failed'));
-      probe.src = url;
-    });
-  }
-
-  function sharedPluginImageLoad(url, { isCurrent = () => pluginImageWorkActive() } = {}) {
-    const stableUrl = String(url || '').trim();
-    if (!stableUrl || !pluginImageWorkActive() || !isCurrent()) return Promise.reject(new Error('Plugin image is not needed'));
-    const existing = pluginImageLoads.get(stableUrl);
-    if (existing && (existing.pending || Date.now() < existing.expiresAt)) {
-      if (existing.pending) existing.consumers.push(isCurrent);
-      pluginImageLoads.delete(stableUrl);
-      pluginImageLoads.set(stableUrl, existing);
-      return existing.promise;
-    }
-    if (existing) pluginImageLoads.delete(stableUrl);
-    if (pluginImageQueue.length >= PLUGIN_IMAGE_QUEUE_LIMIT) return Promise.reject(new Error('Plugin image queue is full'));
-    const entry = { url: stableUrl, generation: pluginImageGeneration, pending: true, consumers: [isCurrent], expiresAt: 0 };
-    entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
-    pluginImageLoads.set(stableUrl, entry);
-    pluginImageQueue.push(entry);
-    void entry.promise.then(() => {
-      entry.pending = false;
-      entry.consumers.length = 0;
-      entry.expiresAt = Date.now() + PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
-      trimPluginImageCache();
-    }, () => {
-      if (pluginImageLoads.get(stableUrl) === entry) pluginImageLoads.delete(stableUrl);
-      entry.consumers.length = 0;
-    });
-    trimPluginImageCache();
-    pumpPluginImageQueue();
-    return entry.promise;
-  }
-
-  let pluginImageScanScheduled = false;
-  let pluginImageRetryTimer = null;
-  function scheduleVisiblePluginImages() {
-    if (!pluginImageWorkActive() || pluginImageScanScheduled) return;
-    pluginImageScanScheduled = true;
-    queueMicrotask(() => {
-      pluginImageScanScheduled = false;
-      if (!pluginImageWorkActive()) return;
-      for (const container of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
-        if (pluginImageQueue.length >= PLUGIN_IMAGE_QUEUE_LIMIT) break;
-        // A user-hidden shortcut is still installed. Keep downloading its icon
-        // through the same bounded queue even when its wrapper is display:none.
-        if (pluginIconObserver && container.dataset.iconVisible !== 'true' &&
-            !container.closest('.plugin-shortcut-wrap[data-user-hidden="true"]')) continue;
-        const request = container._bookHomeImageRequest;
-        if (request?.retryAfter > Date.now() && pluginImageRetryTimer === null) {
-          pluginImageRetryTimer = setTimeout(() => {
-            pluginImageRetryTimer = null;
-            scheduleVisiblePluginImages();
-          }, Math.max(1, request.retryAfter - Date.now()));
-        }
-        startRemotePluginImage(container);
-      }
-    });
-  }
-
-  function startRemotePluginImage(container) {
-    const request = container._bookHomeImageRequest;
-    if (!request || request.inFlight || !container.isConnected || !pluginImageWorkActive() || Date.now() < (request.retryAfter || 0)) return;
-    request.inFlight = true;
-    const current = () => container.isConnected && container._bookHomeImageRequest === request && pluginImageWorkActive();
-    void sharedPluginImageLoad(request.url, { isCurrent: current }).then((resolvedUrl) => {
-      if (!current()) return;
-      if (Number(container.dataset.iconPriority || 0) > request.priority) {
-        container._bookHomeImageRequest = null;
-        pluginIconObserver?.unobserve(container);
-        return;
-      }
-      const image = document.createElement('img');
-      image.alt = '';
-      image.decoding = 'sync';
-      image.loading = 'eager';
-      try { image.fetchPriority = 'high'; } catch {}
-      image.className = 'plugin-loaded-image';
-      image.src = resolvedUrl;
-      container.replaceChildren(image);
-      container.dataset.iconPriority = String(request.priority);
-      container.dataset.iconSource = request.source;
-      container.dataset.loadedIconUrl = request.url;
-      container._bookHomeImageRequest = null;
-      pluginIconObserver?.unobserve(container);
-      updateHiddenPluginPreview(container);
-      requestAnimationFrame(() => {
-        if (container.isConnected && container.dataset.pendingIconRequest === request.token) void container.getBoundingClientRect();
-      });
-    }).catch(() => {
-      // Keep native/cached fallback. A temporary failure has a short retry
-      // cooldown, rather than a permanent negative image cache or retry loop.
-      if (container._bookHomeImageRequest === request) request.retryAfter = pluginImageWorkActive() ? Date.now() + 30000 : 0;
-    }).finally(() => {
-      request.inFlight = false;
-      scheduleVisiblePluginImages();
-    });
-  }
-
-  function loadRemotePluginImage(container, url, priority, source) {
-    if (!url || container.dataset.loadedIconUrl === url) return;
-    const token = `${source}:${url}`;
-    container.dataset.pendingIconRequest = token;
-    container._bookHomeImageRequest = { url, priority, source, token, inFlight: false };
-    if (typeof IntersectionObserver === 'function') {
-      if (!pluginIconObserver) pluginIconObserver = new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-          const container = entry.target;
-          if (!container.isConnected) { pluginIconObserver.unobserve(container); continue; }
-          container.dataset.iconVisible = String(entry.isIntersecting);
-        }
-        scheduleVisiblePluginImages();
-      }, { rootMargin: '128px' });
-      pluginIconObserver.observe(container);
-    } else {
-      // Older engines still use the same bounded queue and immediate fallback.
-      queueMicrotask(scheduleVisiblePluginImages);
-    }
-  }
-
-  function stopPluginImageWork() {
-    pluginImageGeneration += 1;
-    if (pluginImageRetryTimer !== null) clearTimeout(pluginImageRetryTimer);
-    pluginImageRetryTimer = null;
-    const queued = pluginImageQueue.splice(0);
-    queued.forEach((entry) => entry.reject(new Error('Plugin image request paused')));
-    for (const abort of [...pluginImageAborters]) abort();
-    const iterator = activePluginCatalogIterator;
-    activePluginCatalogIterator = null;
-    if (typeof iterator?.return === 'function') {
-      try { void Promise.resolve(iterator.return()).catch(() => {}); } catch {}
-    }
-  }
-
-  function resumePluginImageWork() {
-    if (!pluginImageWorkActive()) return;
-    pumpPluginImageQueue();
-    scheduleVisiblePluginImages();
-  }
-
-  function fetchPluginCatalog() {
-    if (!pluginImageWorkActive()) return Promise.reject(new Error('Plugin catalog is paused'));
-    if (pluginCatalogRequest && pluginCatalogRequestGeneration === pluginImageGeneration) return pluginCatalogRequest;
-    if (Date.now() < pluginCatalogRetryAfter) return Promise.reject(new Error('Plugin catalog retry is cooling down'));
-    const generation = pluginImageGeneration;
-    const request = (async () => {
-      const stream = window.Otzaria.call('network.fetchStream', { url: PLUGIN_CATALOG_URL });
-      if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') throw new Error('network.fetchStream did not return a stream');
-      const iterator = stream[Symbol.asyncIterator]();
-      activePluginCatalogIterator = iterator;
-      let responseReceived = false;
-      let ok = false;
-      let body = '';
-      let done = false;
-      try {
-        while (generation === pluginImageGeneration && pluginImageWorkActive()) {
-          const step = await iterator.next();
-          if (generation !== pluginImageGeneration || !pluginImageWorkActive()) throw new Error('Plugin catalog was paused');
-          if (step.done) { done = true; break; }
-          const chunk = step.value;
-          if (chunk?.type === 'response') {
-            responseReceived = true;
-            ok = chunk.ok === true || (Number(chunk.status) >= 200 && Number(chunk.status) < 300);
-          } else if (chunk?.type === 'data') {
-            body += String(chunk.body || '');
-            if (body.length > PLUGIN_CATALOG_MAX_BYTES) throw new Error('Plugin catalog response is too large');
-          }
-        }
-        if (generation !== pluginImageGeneration || !done) throw new Error('Plugin catalog was paused');
-        if (!responseReceived || !ok) throw new Error('Plugin catalog request failed');
-        const parsed = JSON.parse(body);
-        if (!Array.isArray(parsed)) throw new Error('Plugin catalog response is invalid');
-        pluginCatalogRetryAfter = 0;
-        return parsed;
-      } finally {
-        if (activePluginCatalogIterator === iterator) {
-          activePluginCatalogIterator = null;
-          if (!done && typeof iterator.return === 'function') void Promise.resolve(iterator.return()).catch(() => {});
-        }
-      }
-    })().catch((error) => {
-      // Failed network/host lookups are distinct from successful image:null
-      // records. Keep usable catalog data and suppress focus/resume retry storms.
-      if (generation === pluginImageGeneration && pluginImageWorkActive()) {
-        pluginCatalogRetryAfter = Date.now() + PLUGIN_CATALOG_FAILURE_RETRY_MS;
-      }
-      throw error;
-    });
-    pluginCatalogRequest = request;
-    pluginCatalogRequestGeneration = generation;
-    void request.finally(() => { if (pluginCatalogRequest === request) pluginCatalogRequest = null; }).catch(() => {});
-    return request;
-  }
-
-  async function readCachedPluginCatalog() {
-    try {
-      const response = await window.Otzaria.call('storage.get', {
-        key: PLUGIN_CATALOG_CACHE_KEY
-      });
-      return response?.success && Array.isArray(response.data) ? response.data : [];
-    } catch {
-      return [];
-    }
-  }
-
-  async function writeCachedPluginCatalog(catalog) {
-    try {
-      await window.Otzaria.call('storage.set', {
-        key: PLUGIN_CATALOG_CACHE_KEY,
-        value: compactPluginCatalog(catalog)
-      });
-    } catch (error) {
-      console.warn('[home-page] Plugin icon catalog cache failed', error);
-    }
-  }
-
-  async function readPluginIconLastFullRefresh() {
-    try {
-      const response = await window.Otzaria.call('storage.get', {
-        key: PLUGIN_ICON_LAST_FULL_REFRESH_KEY
-      });
-      const value = Number(response?.success ? response.data : 0);
-      return Number.isFinite(value) && value > 0 ? value : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  async function writePluginIconLastFullRefresh(timestamp = Date.now()) {
-    try {
-      await window.Otzaria.call('storage.set', {
-        key: PLUGIN_ICON_LAST_FULL_REFRESH_KEY,
-        value: Number(timestamp)
-      });
-    } catch (error) {
-      console.warn('[home-page] Plugin icon refresh timestamp cache failed', error);
-    }
-  }
-
-  function pluginHasCachedCatalogRecord(plugin, indexes) {
-    // Known image:null, invalid image URLs and confirmed store absence all
-    // represent completed lookups. The catalog TTL governs their next check.
-    return Boolean(findCatalogPlugin(plugin, indexes));
-  }
-
-  function applyStoreVisual(container, catalogPlugin, { fresh = false } = {}) {
-    // A plugin absent from the Store catalogue still receives the Store's
-    // standard logo. All existing Store/custom-icon and Tools fallback logic
-    // remains unchanged for the other cases.
-    const declaredImage = String(catalogPlugin?.image || '').trim();
-    const imageUrl = declaredImage
-      ? absolutePluginImage(declaredImage)
-      : PLUGIN_STORE_DEFAULT_IMAGE_URL;
-
-    if (!imageUrl) return false;
-
-    // Fast first paint uses the stable URL and therefore the WebView cache.
-    // After the fresh Store catalogue arrives we intentionally request the same
-    // image with this session's refresh token. This bypasses stale image bytes
-    // while keeping the cached image visible until the current one has loaded.
-    const requestedUrl = fresh && declaredImage ? withPluginIconRefresh(imageUrl) : imageUrl;
-    loadRemotePluginImage(
-      container,
-      requestedUrl,
-      declaredImage ? 4 : 3,
-      declaredImage ? 'otzaria-store-image' : 'otzaria-store-default-logo',
-      { retryFresh: !fresh }
-    );
-    return true;
-  }
-
   function installedPluginKey(plugin) {
     const id = String(plugin?.pluginId || '').trim();
     return id ? `id:${id}` : `name:${String(plugin?.name || '').trim()}`;
@@ -7245,7 +6715,6 @@
     showHiddenPluginsWrap.classList.toggle('hidden', count === 0);
     // Never rebuild shortcut/icon nodes when hiding or restoring them.
     if (hiddenPluginsDialog.open) renderHiddenPluginChoices();
-    scheduleVisiblePluginImages();
   }
 
   function selectedHiddenPluginKeys() {
@@ -7389,7 +6858,7 @@
     menu.querySelector('button')?.focus();
   }
 
-  function createPluginShortcut(installedPlugin, catalogPlugin) {
+  function createPluginShortcut(installedPlugin) {
     const wrapper = document.createElement('div');
     wrapper.className = 'plugin-shortcut-wrap';
     wrapper.dataset.pluginKey = installedPluginKey(installedPlugin);
@@ -7416,17 +6885,7 @@
 
     icon.className = 'plugin-shortcut-icon';
 
-    // Baseline while the fresh store catalogue is loading: use whatever
-    // plugin.listInstalled gives us for the Tools icon. If Otzaria returns its
-    // documented puzzle fallback, keep that baseline rather than inventing an
-    // inaccessible original icon.
-    renderInstalledPluginToolIcon(icon, installedPlugin, pluginName);
-
-    // Store ALWAYS wins over Tools when the plugin exists in the Store:
-    // - custom image -> the plugin's Store image
-    // - image:null -> exactly https://otzaria.org/logo.webp, matching the Store UI
-    // The Tools icon remains only a temporary/loading or no-catalog fallback.
-    applyStoreVisual(icon, catalogPlugin);
+    renderInstalledPluginToolIcon(icon, installedPlugin);
 
     name.className = 'plugin-shortcut-name';
     name.setAttribute('data-i18n-skip', 'true');
@@ -7451,11 +6910,10 @@
     return wrapper;
   }
 
-  function renderInstalledPluginShortcuts(installed, catalog = []) {
-    const indexes = catalogPluginIndexes(catalog);
+  function renderInstalledPluginShortcuts(installed) {
     const fragment = document.createDocumentFragment();
     installed.forEach((plugin) => {
-      fragment.append(createPluginShortcut(plugin, findCatalogPlugin(plugin, indexes)));
+      fragment.append(createPluginShortcut(plugin));
     });
     pluginShortcuts.replaceChildren(fragment, showHiddenPluginsWrap);
     applyHiddenPluginVisibility();
@@ -7464,43 +6922,26 @@
 
 
 
-  function syncInstalledPluginShortcutsIncrementally({ allowNetwork = true } = {}) {
+  function syncInstalledPluginShortcutsIncrementally() {
     if (!runtimeBackgroundActive()) return Promise.resolve();
-    if (!pluginShortcutsInitializedThisInstance) return initializeInstalledPluginShortcutsOnce({ allowNetwork });
+    if (!pluginShortcutsInitializedThisInstance) return initializeInstalledPluginShortcutsOnce();
     if (pluginInstalledSyncPromise) {
-      pluginInstalledSyncPending = { allowNetwork };
+      pluginInstalledSyncPending = true;
       return pluginInstalledSyncPromise;
     }
-    const request = performInstalledPluginSync({ allowNetwork });
+    const request = performInstalledPluginSync();
     pluginInstalledSyncPromise = request;
     void request.finally(() => {
       if (pluginInstalledSyncPromise !== request) return;
       pluginInstalledSyncPromise = null;
       const pending = pluginInstalledSyncPending;
-      pluginInstalledSyncPending = null;
-      if (pending && runtimeBackgroundActive()) void syncInstalledPluginShortcutsIncrementally(pending);
+      pluginInstalledSyncPending = false;
+      if (pending && runtimeBackgroundActive()) void syncInstalledPluginShortcutsIncrementally();
     }).catch(() => {});
     return request;
   }
 
-  async function performInstalledPluginSync({ allowNetwork = true } = {}) {
-    const generation = runtimeGeneration;
-    const current = () => generation === runtimeGeneration && runtimeBackgroundActive();
-    // Refresh only the installed-plugin list. Existing shortcut/icon DOM nodes are
-    // preserved byte-for-byte, so focusing/resuming the home page cannot make
-    // already-painted images blink.
-    let installedResponse;
-    try {
-      installedResponse = await window.Otzaria.call('plugin.listInstalled', {});
-    } catch (error) {
-      console.warn('[home-page] Could not sync installed plugins incrementally', error);
-      return;
-    }
-
-    if (!current()) return;
-    const allInstalledPlugins = Array.isArray(unwrapHostResponse(installedResponse))
-      ? unwrapHostResponse(installedResponse) : [];
-
+  function prepareInstalledPlugins(allInstalledPlugins) {
     studyLinksPluginInfo = allInstalledPlugins.find(
       (plugin) => String(plugin?.pluginId || '') === 'study-links'
     ) || null;
@@ -7510,125 +6951,54 @@
     importStudyLinksButton.title = studyLinksInstalled && !studyLinksSupportsCardBridge()
       ? `גרסת שערי תורה נדרשת: ${MIN_STUDY_LINKS_BRIDGE_VERSION}`
       : '';
-
-    const installed = allInstalledPlugins
-      .filter((plugin) => {
-        const name = String(plugin?.name || '').trim();
-        return name &&
-          name !== 'דף הבית' &&
-          String(plugin?.pluginId || '').trim() !== 'book-home' &&
-          plugin?.enabled !== false &&
-          plugin?.showInTools !== false;
-      })
-      .map((plugin) => ({ ...plugin, canLaunch: Boolean(String(plugin?.pluginId || '').trim()) }));
-
-    await ensureHiddenPluginPreferences();
-    if (!current()) return;
-    const existingButtons = [...pluginShortcuts.querySelectorAll('.plugin-shortcut')];
-    const existingByKey = new Map();
-    for (const button of existingButtons) {
-      const id = String(button.dataset.pluginId || '').trim();
-      const name = String(button.dataset.pluginName || '').trim();
-      existingByKey.set(id ? `id:${id}` : `name:${name}`, button);
-    }
-
-    const liveKeys = new Set();
-    const added = [];
-    for (const plugin of installed) {
-      const id = String(plugin?.pluginId || '').trim();
+    return allInstalledPlugins.filter((plugin) => {
       const name = String(plugin?.name || '').trim();
-      const key = id ? `id:${id}` : `name:${name}`;
-      liveKeys.add(key);
-      if (!existingByKey.has(key)) added.push(plugin);
-    }
+      return name && name !== 'דף הבית' &&
+        String(plugin?.pluginId || '').trim() !== 'book-home' &&
+        plugin?.enabled !== false && plugin?.showInTools !== false;
+    }).map((plugin) => ({ ...plugin, canLaunch: Boolean(String(plugin?.pluginId || '').trim()) }));
+  }
 
-    // Remove only plugins that actually disappeared/turned hidden/disabled.
-    for (const [key, button] of existingByKey) {
-      if (!liveKeys.has(key)) {
-        const icon = button.querySelector('.plugin-shortcut-icon');
-        if (icon) pluginIconObserver?.unobserve(icon);
-        const wrapper = button.closest('.plugin-shortcut-wrap');
-        wrapper?.remove();
-      }
-    }
-
-    const [cached, lastFullRefresh] = await Promise.all([
-      readCachedPluginCatalog(), readPluginIconLastFullRefresh()
-    ]);
-    const cachedCatalog = compactPluginCatalog(cached);
-    if (!current()) return;
-    const cachedIndexes = catalogPluginIndexes(cachedCatalog);
-
-    // Append only newly-installed plugins. Existing icon nodes are never touched.
-    const fragment = document.createDocumentFragment();
-    for (const plugin of added) {
-      fragment.append(createPluginShortcut(plugin, findCatalogPlugin(plugin, cachedIndexes)));
-    }
-    pluginShortcuts.append(fragment, showHiddenPluginsWrap);
-    applyHiddenPluginVisibility();
-    pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
-
-    if (!allowNetwork || pluginSuspended) return;
-
-    // Only new plugins without a known cached catalog record may trigger a catalogue
-    // lookup. Existing plugin images remain completely untouched.
-    const missingPluginKeys = new Set();
-    for (const plugin of added) {
-      if (pluginHasCachedCatalogRecord(plugin, cachedIndexes)) continue;
-      const id = String(plugin?.pluginId || '').trim();
-      const name = String(plugin?.name || '').trim();
-      missingPluginKeys.add(id ? `id:${id}` : `name:${name}`);
-    }
-    const fullRefreshDue = !lastFullRefresh || Date.now() - lastFullRefresh >= PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
-    if (!fullRefreshDue && !missingPluginKeys.size) return;
-
+  async function performInstalledPluginSync() {
+    const generation = runtimeGeneration;
+    const current = () => generation === runtimeGeneration && runtimeBackgroundActive();
     try {
-      const freshCatalog = cacheCatalogForInstalled(await fetchPluginCatalog(), installed);
-      if (!current() || !pluginImagesAllowed) return;
-      updateInstalledPluginShortcutVisuals(fullRefreshDue ? installed : added, freshCatalog, {
-        fresh: fullRefreshDue,
-        onlyPluginKeys: fullRefreshDue ? null : missingPluginKeys
-      });
-      void writeCachedPluginCatalog(freshCatalog);
-      if (fullRefreshDue) void writePluginIconLastFullRefresh(Date.now());
+      const response = unwrapHostResponse(await window.Otzaria.call('plugin.listInstalled', {}));
+      if (!current()) return;
+      if (!Array.isArray(response)) throw new Error('Installed plugin list is unavailable');
+      const installed = prepareInstalledPlugins(response);
+      await ensureHiddenPluginPreferences();
+      if (!current()) return;
+      const existing = new Map([...pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap')]
+        .map(wrapper => [wrapper.dataset.pluginKey, wrapper]));
+      const live = new Set();
+      const fragment = document.createDocumentFragment();
+      for (const plugin of installed) {
+        const key = installedPluginKey(plugin);
+        live.add(key);
+        const wrapper = existing.get(key);
+        if (!wrapper) {
+          fragment.append(createPluginShortcut(plugin));
+          continue;
+        }
+        const button = wrapper.querySelector('.plugin-shortcut');
+        const icon = button.querySelector('.plugin-shortcut-icon');
+        const name = String(plugin.toolTabIconName || '');
+        if (icon.dataset.reportedIconName !== name) {
+          button.dataset.reportedToolTabIconName = name;
+          button.dataset.toolTabIconName = name || 'puzzle_piece_24_regular';
+          renderInstalledPluginToolIcon(icon, plugin);
+        }
+      }
+      for (const [key, wrapper] of existing) {
+        if (!live.has(key)) wrapper.remove();
+      }
+      pluginShortcuts.append(fragment, showHiddenPluginsWrap);
+      applyHiddenPluginVisibility();
+      pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
     } catch (error) {
-      console.warn('[home-page] New plugin icon lookup failed; existing icons stay untouched', error);
+      console.warn('[home-page] Could not sync installed plugins incrementally', error);
     }
-  }
-
-  function updateInstalledPluginShortcutVisuals(installed, catalog = [], { fresh = false, onlyPluginKeys = null } = {}) {
-    const indexes = catalogPluginIndexes(catalog);
-    const buttons = [...pluginShortcuts.querySelectorAll('.plugin-shortcut')];
-    const byId = new Map();
-    const byName = new Map();
-    for (const button of buttons) {
-      const id = String(button.dataset.pluginId || '').trim();
-      const name = String(button.dataset.pluginName || '').trim();
-      if (id && !byId.has(id)) byId.set(id, button);
-      if (name && !byName.has(name)) byName.set(name, button);
-    }
-
-    for (const plugin of installed) {
-      const id = String(plugin?.pluginId || '').trim();
-      const name = String(plugin?.name || '').trim();
-      const pluginKey = id ? `id:${id}` : `name:${name}`;
-      if (onlyPluginKeys && !onlyPluginKeys.has(pluginKey)) continue;
-      const button = (id && byId.get(id)) || byName.get(name);
-      const icon = button?.querySelector('.plugin-shortcut-icon');
-      if (!icon) continue;
-      applyStoreVisual(icon, findCatalogPlugin(plugin, indexes), { fresh });
-    }
-  }
-
-
-  function updatePluginImagePermission(allowed) {
-    const next = allowed === true;
-    // Revocation/regrant should not inherit an earlier authorization failure.
-    // Ordinary hidden/resume transitions deliberately retain the retry cooldown.
-    if (pluginImagesAllowed !== next) pluginCatalogRetryAfter = 0;
-    pluginImagesAllowed = next;
-    if (next) resumePluginImageWork();
-    else stopPluginImageWork();
   }
 
   async function syncGrantedPermissions(payloadPermissions = null) {
@@ -7644,145 +7014,33 @@
         console.warn('[home-page] Could not refresh granted permissions', error);
       }
     }
-    updatePluginImagePermission(grantedPermissions.has('network.access'));
     return grantedPermissions;
   }
 
-  async function loadInstalledPluginShortcuts({ allowNetwork = true } = {}) {
+  async function loadInstalledPluginShortcuts() {
     if (!runtimeBackgroundActive()) return false;
     const generation = runtimeGeneration;
-    const sequence = ++pluginCatalogLoadSequence;
-    const current = () => generation === runtimeGeneration && sequence === pluginCatalogLoadSequence && runtimeBackgroundActive();
+    const sequence = ++pluginListLoadSequence;
+    const current = () => generation === runtimeGeneration && sequence === pluginListLoadSequence && runtimeBackgroundActive();
     pluginsStatus.textContent = 'טוען תוספים…';
-    pluginShortcuts.replaceChildren();
-
-    let installed = [];
-    let cachedCatalog = [];
-    let lastFullIconRefreshAt = 0;
-    const cachedCatalogRequest = readCachedPluginCatalog();
-    const cachedRefreshRequest = readPluginIconLastFullRefresh();
-    const hiddenPreferencesRequest = ensureHiddenPluginPreferences();
     try {
-      const [installedResponse, cached, cachedRefreshAt] = await Promise.all([
+      const [response] = await Promise.all([
         window.Otzaria.call('plugin.listInstalled', {}),
-        cachedCatalogRequest,
-        cachedRefreshRequest,
-        hiddenPreferencesRequest
+        ensureHiddenPluginPreferences()
       ]);
       if (!current()) return false;
-      lastFullIconRefreshAt = cachedRefreshAt;
-      const installedData = unwrapHostResponse(installedResponse);
-      const allInstalledPlugins = Array.isArray(installedData) ? installedData : [];
-      studyLinksPluginInfo = allInstalledPlugins.find((plugin) => String(plugin?.pluginId || '') === 'study-links') || null;
-      studyLinksInstalled = Boolean(studyLinksPluginInfo && studyLinksPluginInfo?.enabled !== false);
-      importStudyLinksButton.classList.toggle('hidden', !studyLinksInstalled);
-      importStudyLinksButton.disabled = !studyLinksInstalled;
-      importStudyLinksButton.title = studyLinksInstalled && !studyLinksSupportsCardBridge()
-        ? `גרסת שערי תורה נדרשת: ${MIN_STUDY_LINKS_BRIDGE_VERSION}`
-        : '';
-      installed = allInstalledPlugins
-        .filter((plugin) => {
-          const name = String(plugin?.name || '').trim();
-          return name &&
-            name !== 'דף הבית' &&
-            String(plugin?.pluginId || '').trim() !== 'book-home' &&
-            plugin?.enabled !== false &&
-            plugin?.showInTools !== false;
-        })
-        .map((plugin) => ({ ...plugin, canLaunch: Boolean(String(plugin?.pluginId || '').trim()) }));
-      cachedCatalog = compactPluginCatalog(cached);
-      if (!current()) return false;
-      // Keep the complete cached catalogue. Matching is done by stable ids when
-      // available and otherwise by exact/normalised names. Pre-filtering by an
-      // exact display name caused valid images to disappear after minor renames.
-      renderInstalledPluginShortcuts(installed, cachedCatalog);
+      const data = unwrapHostResponse(response);
+      if (!Array.isArray(data)) throw new Error('Installed plugin list is unavailable');
+      renderInstalledPluginShortcuts(prepareInstalledPlugins(data));
+      return true;
     } catch (error) {
       if (!current()) return false;
-      studyLinksInstalled = false;
-      studyLinksPluginInfo = null;
-      importStudyLinksButton.classList.add('hidden');
-      let fallbackCatalog = compactPluginCatalog(await cachedCatalogRequest);
-      if (!current()) return false;
-      if (!fallbackCatalog.length && allowNetwork && pluginImagesAllowed) {
-        try {
-          fallbackCatalog = compactPluginCatalog(await fetchPluginCatalog());
-          if (!current()) return false;
-          void writeCachedPluginCatalog(fallbackCatalog);
-        } catch (catalogError) {
-          console.warn('[home-page] Plugin display fallback failed', catalogError);
-        }
-      }
-      await hiddenPreferencesRequest;
-      if (!current()) return false;
-      installed = fallbackCatalog
-        .filter((plugin) => plugin.name && plugin.name !== 'דף הבית')
-        .map((plugin) => ({ name: plugin.name, pluginId: '', enabled: true, showInTools: true, canLaunch: false }));
-      renderInstalledPluginShortcuts(installed, fallbackCatalog);
-      pluginsStatus.textContent = installed.length
-        ? 'התוספים מוצגים; פתיחה תתאפשר בגרסה התומכת ב־API המתאים.'
-        : 'רשימת התוספים אינה זמינה בגרסת אוצריא הנוכחית.';
-      console.warn('[home-page] Installed plugin list is unavailable; using display fallback', error);
-      return true;
+      // An unavailable installed list must not be replaced by unrelated Store
+      // entries, which do not provide authoritative tool icon names.
+      pluginsStatus.textContent = 'רשימת התוספים אינה זמינה בגרסת אוצריא הנוכחית.';
+      console.warn('[home-page] Installed plugin list is unavailable', error);
+      return false;
     }
-
-    if (!allowNetwork || !installed.length || !pluginImagesAllowed || !current()) return true;
-
-    // Cached icons are deliberately sticky across app/plugin launches: if a
-    // plugin already has a Store image in the local catalogue, use that stable
-    // cached image and do not refresh/download it merely because Otzaria started
-    // again. A real image refresh happens only after 10 days (or for a missing icon).
-    const cachedIndexes = catalogPluginIndexes(cachedCatalog);
-    const missingPluginKeys = new Set();
-    for (const plugin of installed) {
-      if (pluginHasCachedCatalogRecord(plugin, cachedIndexes)) continue;
-      const id = String(plugin?.pluginId || '').trim();
-      const name = String(plugin?.name || '').trim();
-      missingPluginKeys.add(id ? `id:${id}` : `name:${name}`);
-    }
-
-    const now = Date.now();
-    // Migration from older builds: an existing catalogue already represents a
-    // usable local icon cache. Start its 10-day clock now instead of immediately
-    // re-downloading every image once just because the timestamp key is new.
-    if (!lastFullIconRefreshAt && cachedCatalog.length) {
-      lastFullIconRefreshAt = now;
-      void writePluginIconLastFullRefresh(now);
-    }
-    const fullRefreshDue = !lastFullIconRefreshAt
-      || now - lastFullIconRefreshAt >= PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS;
-
-    // Network is used only when something is missing, or once every 10 days for
-    // a full icon refresh. A successful missing/no-image record is negative-cached until this TTL.
-    if (!fullRefreshDue && !missingPluginKeys.size) return true;
-
-    void (async () => {
-      try {
-        const catalogResponse = await fetchPluginCatalog();
-        if (!current() || !pluginImagesAllowed) return;
-        const freshCatalog = cacheCatalogForInstalled(catalogResponse, installed);
-
-        if (fullRefreshDue) {
-          // Ten-day refresh: request current bytes for every Store image. The old
-          // image remains painted until its replacement has loaded successfully.
-          updateInstalledPluginShortcutVisuals(installed, freshCatalog, { fresh: true });
-          void writePluginIconLastFullRefresh(Date.now());
-        } else {
-          // Normal startup: only plugins without a cached Store image are allowed
-          // to download. Existing cached icons are left completely untouched.
-          updateInstalledPluginShortcutVisuals(installed, freshCatalog, {
-            fresh: false,
-            onlyPluginKeys: missingPluginKeys
-          });
-        }
-
-        // Keep catalogue metadata current. This does not force existing image
-        // bytes to be downloaded; those remain sticky until the 10-day refresh.
-        void writeCachedPluginCatalog(freshCatalog);
-      } catch (error) {
-        console.warn('[home-page] Plugin catalog refresh failed; cached icons remain in use', error);
-      }
-    })();
-    return true;
   }
 
   function historyIdentity(book) {
@@ -9846,9 +9104,8 @@
     searchSequence += 1;
     clearTimeout(debounceTimer);
     closedHistoryRefreshPending = null;
-    pluginInstalledSyncPending = null;
+    pluginInstalledSyncPending = false;
     stopClosedBooksMonitor();
-    stopPluginImageWork();
     // Non-stream SDK calls may already be running, but no queued request or
     // follow-on tree/metadata chain may start after this point.
     for (const entry of libraryMetadataQueue.splice(0)) entry.resolve(null);
@@ -9857,7 +9114,6 @@
 
   function resumeRuntimeBackgroundWork() {
     runtimePaused = false;
-    resumePluginImageWork();
     pumpBookMetadataQueue();
   }
 
@@ -9992,7 +9248,7 @@
     startClosedBooksMonitor();
     void ensureReferenceFinderSettings();
     void syncGrantedPermissions(payload?.permissions).then(() => {
-      initializeInstalledPluginShortcutsOnce({ allowNetwork: grantedPermissions.has('network.access') });
+      initializeInstalledPluginShortcutsOnce();
     });
     void Promise.resolve().then(() => window.Otzaria.call('plugin.setNewTabPage', { enabled: true })).catch((error) => {
       console.warn('[home-page] Could not register as the native new-tab page', error);
@@ -10006,7 +9262,7 @@
     void resumeContentSearchPresentation();
     // Do not reload plugin shortcuts here. page_opened can target an already-live
     // WebView and rebuilding the icon nodes would make them flash on activation.
-    initializeInstalledPluginShortcutsOnce({ allowNetwork: grantedPermissions.has('network.access') });
+    initializeInstalledPluginShortcutsOnce();
     void loadClosedHistory({ force: true, resetExpansion: true });
     startClosedBooksMonitor();
     focusBookSearchOnActivation();
@@ -10040,9 +9296,7 @@
     // Resume checks only whether plugins were added/removed. Existing shortcut
     // and icon DOM nodes are preserved, so there is no visual refresh or blink.
     void syncGrantedPermissions().then(() =>
-      syncInstalledPluginShortcutsIncrementally({
-        allowNetwork: grantedPermissions.has('network.access')
-      })
+      syncInstalledPluginShortcutsIncrementally()
     );
     setTimeout(() => { void syncHostLanguage(); }, 60);
     focusBookSearchOnActivation({ force: true });
@@ -10054,10 +9308,7 @@
     const permissions = Array.isArray(payload?.permissions) ? payload.permissions : [];
     permissionsRevision += 1;
     grantedPermissions = new Set(permissions.map(String));
-    updatePluginImagePermission(grantedPermissions.has('network.access'));
-    void syncInstalledPluginShortcutsIncrementally({
-      allowNetwork: grantedPermissions.has('network.access')
-    });
+    void syncInstalledPluginShortcutsIncrementally();
   });
 
   window.Otzaria.on('reader.current_book_changed', () => {

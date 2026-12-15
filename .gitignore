@@ -2,3 +2,6 @@ node_modules/
 artifacts/
 __pycache__/
 *.otzplugin.tmp
+
+# Generated exact icon assets (built from pinned sources)
+/assets/tool-icons/

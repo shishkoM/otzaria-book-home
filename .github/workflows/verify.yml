@@ -24,6 +24,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Prepare pinned icon assets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
@@ -39,6 +44,7 @@ jobs:
       - name: Record package checksum
         run: sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
       - name: Upload installable plugin
+        if: github.ref != 'refs/heads/gold-tool-icons'
         uses: actions/upload-artifact@v4
         with:
           name: book-home-0.1.5
@@ -66,6 +72,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Prepare pinned icon assets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - uses: actions/download-artifact@v4
         with:
           name: book-home-0.1.5
@@ -104,6 +115,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Prepare pinned icon assets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run package
@@ -111,7 +127,7 @@ jobs:
         env:
           HEAP_SNAPSHOTS: 1
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.ref != 'refs/heads/gold-tool-icons'
         with:
           name: browser-verification
           path: artifacts/

@@ -228,48 +228,6 @@ test('metadata bounds parallel work/cache and suppresses obsolete queued calls',
   assert.equal(h.libraryMetadataCache.size, 4);
 });
 
-test('known no-image and absent plugins are negative-cached', () => {
-  const h = harness(['normalizePluginCatalogName', 'catalogPluginIndexes', 'findCatalogPlugin',
-    'compactPluginCatalog', 'cacheCatalogForInstalled', 'pluginHasCachedCatalogRecord', 'absolutePluginImage']);
-  const installed = [{ pluginId: 'one', name: 'One' }, { pluginId: 'two', name: 'Two' }];
-  const catalog = h.cacheCatalogForInstalled([{ pluginId: 'one', name: 'One', image: null }], installed);
-  const indexes = h.catalogPluginIndexes(catalog);
-  assert.equal(h.pluginHasCachedCatalogRecord(installed[0], indexes), true);
-  assert.equal(h.pluginHasCachedCatalogRecord(installed[1], indexes), true);
-  assert.equal(h.pluginHasCachedCatalogRecord({ pluginId: 'new', name: 'New' }, indexes), false);
-});
-
-test('image probes bound concurrency and queue, dedupe, abort and resume without hidden work', async () => {
-  const gates = []; let calls = 0;
-  const h = harness(['runtimeBackgroundActive', 'pluginImageWorkActive', 'trimPluginImageCache',
-    'pumpPluginImageQueue', 'sharedPluginImageLoad', 'stopPluginImageWork', 'resumePluginImageWork'], {
-    pluginImagesAllowed: true, pluginImageLoads: new Map(), pluginImageQueue: [], pluginImageAborters: new Set(),
-    pluginImageActiveLoads: 0, pluginImageGeneration: 0, pluginImageRetryTimer: null,
-    activePluginCatalogIterator: null, PLUGIN_IMAGE_MAX_CONCURRENT: 2, PLUGIN_IMAGE_QUEUE_LIMIT: 3,
-    PLUGIN_IMAGE_CACHE_LIMIT: 4, PLUGIN_ICON_FULL_REFRESH_INTERVAL_MS: 86400000,
-    scheduleVisiblePluginImages() {},
-    probePluginImage(url) {
-      calls++; const gate = deferred(); const abort = () => gate.reject(new Error('paused'));
-      h.pluginImageAborters.add(abort);
-      gates.push({ gate, url });
-      return gate.promise.finally(() => h.pluginImageAborters.delete(abort));
-    }
-  });
-  const first = h.sharedPluginImageLoad('same');
-  assert.equal(h.sharedPluginImageLoad('same'), first);
-  const all = [first, ...Array.from({ length: 6 }, (_, i) => h.sharedPluginImageLoad(`image-${i}`))];
-  const done = Promise.allSettled(all);
-  assert.equal(calls, 2); assert.equal(h.pluginImageQueue.length, 3);
-  h.document.visibilityState = 'hidden'; h.stopPluginImageWork();
-  await done; await settle();
-  assert.equal(h.pluginImageQueue.length, 0); assert.equal(h.pluginImageActiveLoads, 0); assert.equal(calls, 2);
-  await assert.rejects(h.sharedPluginImageLoad('hidden'));
-  assert.equal(calls, 2);
-  h.document.visibilityState = 'visible'; h.resumePluginImageWork();
-  const resumed = h.sharedPluginImageLoad('same');
-  assert.equal(calls, 3); gates.at(-1).gate.resolve('same'); await resumed;
-});
-
 test('a new activation waits for an old reader RPC then obtains a fresh snapshot', async () => {
   const gates = [deferred(), deferred()]; let calls = 0;
   const h = monitorHarness(() => gates[calls++].promise);
@@ -361,11 +319,9 @@ test('plugin initialization waits while hidden, shares one request and retries a
 test('initial plugin loader starts no hidden work and ignores a delayed list after suspension', async () => {
   const list = deferred(); let calls = 0, reads = 0, renders = 0;
   const h = harness(['runtimeBackgroundActive', 'loadInstalledPluginShortcuts'], {
-    pluginCatalogLoadSequence: 0, pluginsStatus: {}, pluginShortcuts: { replaceChildren() {} },
+    pluginListLoadSequence: 0, pluginsStatus: {}, pluginShortcuts: { replaceChildren() {} },
     window: { Otzaria: { call() { calls++; return list.promise; } } },
-    readCachedPluginCatalog: async () => { reads++; return []; },
-    readPluginIconLastFullRefresh: async () => { reads++; return 0; },
-    ensureHiddenPluginPreferences: async () => true,
+    ensureHiddenPluginPreferences: async () => { reads++; return true; },
     renderInstalledPluginShortcuts() { renders++; }
   });
   h.runtimePaused = true;
@@ -373,66 +329,24 @@ test('initial plugin loader starts no hidden work and ignores a delayed list aft
   assert.equal(calls, 0); assert.equal(reads, 0);
   h.runtimePaused = false;
   const pending = h.loadInstalledPluginShortcuts();
-  assert.equal(calls, 1); assert.equal(reads, 2);
+  assert.equal(calls, 1); assert.equal(reads, 1);
   h.runtimePaused = true; h.runtimeGeneration++;
   list.resolve([{ pluginId: 'late', name: 'Late plugin' }]);
   assert.equal(await pending, false); assert.equal(renders, 0);
 });
 
-test('fallback catalog completion after hidden cannot render or start a network follow-up', async () => {
-  const cached = deferred(); let renders = 0, fetches = 0;
+test('unavailable installed list never falls back to the Store, even if old cache exists', async () => {
+  const list = deferred(); let renders = 0, calls = [];
   const h = harness(['runtimeBackgroundActive', 'loadInstalledPluginShortcuts'], {
-    pluginCatalogLoadSequence: 0, pluginsStatus: {}, pluginShortcuts: { replaceChildren() {} },
-    window: { Otzaria: { call: async () => { throw new Error('list unavailable'); } } },
-    readCachedPluginCatalog: () => cached.promise, readPluginIconLastFullRefresh: async () => 0,
+    pluginListLoadSequence: 0, pluginsStatus: {}, pluginShortcuts: { replaceChildren() {} },
+    window: { Otzaria: { call(method) { calls.push(method); return list.promise; } } },
     ensureHiddenPluginPreferences: async () => true,
-    studyLinksInstalled: false, studyLinksPluginInfo: null,
-    importStudyLinksButton: { classList: { add() {} } },
-    compactPluginCatalog: (catalog) => catalog,
-    renderInstalledPluginShortcuts() { renders++; },
-    fetchPluginCatalog() { fetches++; return Promise.resolve([]); },
-    pluginImagesAllowed: true
+    renderInstalledPluginShortcuts() { renders++; }
   });
-  const pending = h.loadInstalledPluginShortcuts(); await settle();
-  h.runtimePaused = true; h.runtimeGeneration++;
-  cached.resolve([]); assert.equal(await pending, false);
-  assert.equal(renders, 0); assert.equal(fetches, 0);
-});
-
-test('catalog failures have a 30-second cooldown across resume, then retry and clear on success', async () => {
-  let calls = 0, succeed = false;
-  const h = harness(['runtimeBackgroundActive', 'pluginImageWorkActive', 'fetchPluginCatalog'], {
-    pluginImagesAllowed: true, pluginCatalogRequest: null, pluginCatalogRequestGeneration: -1,
-    pluginCatalogRetryAfter: 0, pluginImageGeneration: 0, activePluginCatalogIterator: null,
-    PLUGIN_CATALOG_FAILURE_RETRY_MS: 30000, PLUGIN_CATALOG_URL: 'https://otzaria.org/api/plugins',
-    PLUGIN_CATALOG_MAX_BYTES: 2 * 1024 * 1024,
-    window: { Otzaria: { call() {
-      calls++;
-      return { [Symbol.asyncIterator]: async function* () {
-        if (!succeed) throw new Error('offline');
-        yield { type: 'response', status: 200 };
-        yield { type: 'data', body: '[{"name":"Known","image":null}]' };
-      } };
-    } } }
-  });
-  await assert.rejects(h.fetchPluginCatalog(), /offline/);
-  assert.equal(h.pluginCatalogRetryAfter, 130000);
-  h.pluginImageGeneration++;
-  for (let i = 0; i < 100; i++) await assert.rejects(h.fetchPluginCatalog(), /cooling down/);
-  assert.equal(calls, 1, 'resume/focus storms do not bypass the failure TTL');
-  h.Date = { now: () => 130001 }; succeed = true;
-  const result = await h.fetchPluginCatalog();
-  assert.equal(result[0].name, 'Known'); assert.equal(calls, 2); assert.equal(h.pluginCatalogRetryAfter, 0);
-});
-
-test('permission transitions clear catalog failure state while unchanged permissions preserve it', () => {
-  let stops = 0, resumes = 0;
-  const h = harness(['updatePluginImagePermission'], {
-    pluginImagesAllowed: true, pluginCatalogRetryAfter: 130000,
-    stopPluginImageWork() { stops++; }, resumePluginImageWork() { resumes++; }
-  });
-  h.updatePluginImagePermission(true); assert.equal(h.pluginCatalogRetryAfter, 130000);
-  h.updatePluginImagePermission(false); assert.equal(h.pluginCatalogRetryAfter, 0); assert.equal(stops, 1);
-  h.pluginCatalogRetryAfter = 999999;
-  h.updatePluginImagePermission(true); assert.equal(h.pluginCatalogRetryAfter, 0); assert.equal(resumes, 2);
+  const pending = h.loadInstalledPluginShortcuts();
+  list.reject(new Error('unavailable'));
+  assert.equal(await pending, false);
+  assert.equal(renders, 0);
+  assert.deepEqual(calls, ['plugin.listInstalled']);
+  assert.match(h.pluginsStatus.textContent, /אינה זמינה/);
 });
