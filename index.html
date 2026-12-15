@@ -7,6 +7,14 @@
     <link rel="stylesheet" href="style.css">
   </head>
   <body>
+    <svg class="hidden" aria-hidden="true">
+      <defs>
+        <g id="card-outline" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round">
+          <path d="M8 6.5Q9 5 11.5 5h17Q31 5 32 6.5"></path>
+          <rect x="4" y="10" width="32" height="25" rx="4.5" fill="currentColor" fill-opacity=".07"></rect>
+        </g>
+      </defs>
+    </svg>
     <div class="app-shell">
       <header class="topbar">
         <h1>דף הבית</h1>
@@ -221,8 +229,9 @@
           <div id="plugin-shortcuts" class="plugin-shortcuts" aria-label="תוספים מותקנים">
             <div id="show-hidden-plugins-wrap" class="plugin-add-wrap hidden">
               <button id="show-hidden-plugins" class="plugin-add-button" type="button" aria-label="הצגת תוספים מוסתרים" title="הצגת תוספים מוסתרים" aria-haspopup="dialog" aria-controls="hiddenPluginsDialog" aria-expanded="false">
-                <span class="shortcut-plus" aria-hidden="true"></span>
-                <span class="shortcut-add-label">תוספים מוסתרים</span>
+                <span class="shortcut-plus" aria-hidden="true">
+                  <span class="plugin-native-glyph plugin-native-glyph--regular"></span>
+                </span>
               </button>
             </div>
           </div>
@@ -236,9 +245,11 @@
           <div id="cards-status" class="cards-status" role="status" aria-live="polite"></div>
           <div id="card-shortcuts" class="card-shortcuts" aria-label="כרטיסים שמורים">
             <div id="add-card-wrap" class="add-card-wrap">
-              <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" aria-haspopup="menu" aria-controls="add-card-menu" aria-expanded="false">
-                <span class="shortcut-plus" aria-hidden="true"></span>
-                <span class="shortcut-add-label">הוסף כרטיס</span>
+              <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" title="הוסף כרטיס" aria-haspopup="menu" aria-controls="add-card-menu" aria-expanded="false">
+                <svg class="shortcut-plus" viewBox="0 0 40 40" aria-hidden="true">
+                  <use href="#card-outline"></use>
+                  <path d="M13.5 22.5h13M20 16v13" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></path>
+                </svg>
               </button>
               <div id="add-card-menu" class="add-card-menu hidden" role="menu">
                 <button type="button" role="menuitem" data-card-action="empty">יצירת כרטיס חדש</button>
@@ -369,10 +380,7 @@
 
       <template id="cardShortcutIconTemplate">
         <span class="card-shortcut-icon" aria-hidden="true" data-i18n-skip>
-          <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round">
-            <path d="M8 6.5Q9 5 11.5 5h17Q31 5 32 6.5"></path>
-            <rect x="4" y="10" width="32" height="25" rx="4.5" fill="currentColor" fill-opacity=".07"></rect>
-          </svg>
+          <svg viewBox="0 0 40 40"><use href="#card-outline"></use></svg>
           <span class="card-initials" dir="auto"></span>
         </span>
       </template>

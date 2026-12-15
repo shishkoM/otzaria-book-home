@@ -8,4 +8,6 @@
 
 - Keep card and plugin + controls independent. Use explicit element IDs for ownership; shared appearance must not imply shared selectors or DOM nodes. Test both sections together after rendering, hiding, restoring and reloading.
 
+- Before every build, check Otzaria/otzaria PR #7434, issue #7433, related merged PRs and the current SDK on dev for an equivalent icon API. Review the results of `node scripts/check-icon-api.cjs` and verify incomplete checks directly on GitHub. If an implementation has merged, read the merged API contract and use it for Tools icons in that build. Preserve the brown styling and test supported and older hosts, hidden plugins and unknown icons. Keep Tools icons as the default. Online Store images are a future opt-in setting.
+
 - Card opening changes must be tested with a delayed-acknowledgement host, multiple disjoint side pairs, last-read indices, and selection remapping. Never retry a side-pane request blindly or mutate saved cards merely by opening them.

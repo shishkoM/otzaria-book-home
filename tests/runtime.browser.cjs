@@ -156,12 +156,12 @@ const fs = require('node:fs');
     assert.ok(iconData[0].mask.includes('data:image/svg+xml'));
     assert.ok(iconData[1].glyph.codePointAt(0) > 0);
     assert.notEqual(iconData[1].glyph, iconData[2].glyph);
-    assert.equal(iconData[1].color, 'rgb(186, 139, 6)');
-    assert.equal(iconData[0].background, 'rgb(186, 139, 6)');
+    assert.equal(iconData[1].color, 'rgb(128, 84, 56)');
+    assert.equal(iconData[0].background, 'rgb(128, 84, 56)');
     assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentRegular')), true);
     assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentFilled')), true);
     await icons.evaluate(() => document.documentElement.dataset.themeMode = 'dark');
-    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(255, 207, 84)');
+    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(212, 171, 138)');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
       for (const callback of window.__handlers['plugin.resumed']) callback();
@@ -256,20 +256,34 @@ const fs = require('node:fs');
     await assertPlusOwnership(true);
     const initials = icons.locator('#card-shortcuts .card-initials');
     assert.deepEqual(await initials.allTextContents(), ['די', 'דש', 'ה', 'כ', 'פ']);
-    assert.equal(await icons.locator('#add-card .shortcut-add-label').innerText(), 'הוסף כרטיס');
+    for (const [id, label] of [['add-card', 'הוסף כרטיס'], ['show-hidden-plugins', 'הצגת תוספים מוסתרים']]) {
+      const control = icons.locator('#' + id);
+      assert.equal((await control.textContent()).trim(), '', 'icon only, no caption');
+      assert.equal(await control.getAttribute('aria-label'), label);
+      assert.equal(await control.getAttribute('title'), label);
+      assert.equal(await control.locator('.shortcut-plus[aria-hidden="true"]').count(), 1);
+    }
+    const cardFrames = await icons.locator('#card-shortcuts use').evaluateAll(
+      nodes => nodes.map(node => node.getBBox().width));
+    assert.equal(cardFrames.length, 6);
+    assert.ok(cardFrames.every(width => width === 32), 'all cards and the add button use the same outline');
+    const addGlyph = await icons.locator('#show-hidden-plugins .plugin-native-glyph').evaluate(node =>
+      getComputedStyle(node, '::before').content.slice(1, -1).codePointAt(0));
+    assert.equal(addGlyph, 0xf137, 'Fluent apps_add_in_24_regular');
     for (const mode of ['light', 'dark']) {
       await icons.evaluate(mode => document.documentElement.dataset.themeMode = mode, mode);
       const colors = await icons.locator('.card-shortcut-icon, .shortcut-plus').evaluateAll(
         nodes => nodes.map(node => getComputedStyle(node).color));
-      assert.deepEqual([...new Set(colors)], [mode === 'dark' ? 'rgb(255, 207, 84)' : 'rgb(186, 139, 6)']);
+      assert.deepEqual([...new Set(colors)], [mode === 'dark' ? 'rgb(212, 171, 138)' : 'rgb(128, 84, 56)']);
     }
     const metrics = await icons.evaluate(() => ['.card-shortcut', '.plugin-shortcut-wrap:not(.hidden) button', '#add-card', '#show-hidden-plugins']
       .map(selector => {
         const button = document.querySelector(selector);
         const rect = button.getBoundingClientRect();
-        return [rect.width, button.lastElementChild.getBoundingClientRect().top - rect.top];
+        const icon = button.firstElementChild.getBoundingClientRect();
+        return [rect.width, icon.width, icon.height, icon.top - rect.top, icon.left - rect.left];
       }));
-    for (const metric of metrics) assert.deepEqual(metric, metrics[0], 'equal shortcut widths and label offsets');
+    for (const metric of metrics) assert.deepEqual(metric, metrics[0], 'equal shortcut widths, icon sizes and offsets');
 
     await icons.locator('.card-shortcut').first().press('Alt+Enter');
     await icons.getByRole('menuitem', { name: 'הסתרה מדף הבית' }).click();
@@ -286,6 +300,11 @@ const fs = require('node:fs');
     await icons.setViewportSize({ width: 336, height: 800 });
     for (const lang of ['he', 'en']) {
       await icons.evaluate(lang => window.HomeI18n.setLanguage(lang), lang);
+      for (const selector of ['#add-card', '#show-hidden-plugins']) {
+        const control = icons.locator(selector);
+        assert.equal((await control.textContent()).trim(), '');
+        assert.equal(await control.getAttribute('title'), await control.getAttribute('aria-label'));
+      }
       await icons.locator('#add-card').press('Enter');
       const menu = await icons.locator('#add-card-menu').boundingBox();
       assert.ok(menu && menu.x >= 0 && menu.x + menu.width <= 336, 'wrapped menu fits ' + lang);
@@ -295,6 +314,6 @@ const fs = require('node:fs');
     }
     await icons.close();
     assert.deepEqual(errors, []);
-    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; offline gold tool icons, exact namespace precedence and no Store image work; hidden plugin persistence, local icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
+    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; offline brown tool icons, exact namespace precedence and no Store image work; hidden plugin persistence, local icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
