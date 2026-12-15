@@ -18,6 +18,16 @@
     <div class="app-shell">
       <header class="topbar">
         <h1>דף הבית</h1>
+        <button id="open-new-home" class="new-home-button hidden" type="button" title="פתח דף בית נוסף" aria-label="פתח דף בית נוסף">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+          <span>דף בית חדש</span>
+        </button>
+        <button id="home-settings" class="home-settings-trigger" type="button" title="הגדרות דף הבית" aria-label="הגדרות דף הבית" aria-haspopup="dialog" aria-controls="homeSettingsDialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9.5 4 .5-2h4l.5 2 2.6 1.5 2-.6 2 3.5-1.5 1.5v4.2l1.5 1.5-2 3.5-2-.6-2.6 1.5-.5 2h-4l-.5-2-2.6-1.5-2 .6-2-3.5 1.5-1.5V9.9L2.9 8.4l2-3.5 2 .6Z"></path>
+            <circle cx="12" cy="12" r="3.6"></circle>
+          </svg>
+        </button>
       </header>
 
       <main class="app-content">
@@ -64,7 +74,7 @@
             <ul id="results" class="results hidden" role="listbox" aria-label="תוצאות חיפוש"></ul>
             <div class="reference-search-options">
               <p id="search-help" class="supporting-text">הקלד לפחות שתי אותיות ובחר ספר מהרשימה.</p>
-              <label class="reference-personal-books"><input id="include-personal-reference-books" type="checkbox" checked> כולל ספרים אישיים</label>
+              <label class="reference-personal-books"><input id="include-personal-reference-books" type="checkbox" tabindex="-1" checked> כולל ספרים אישיים</label>
             </div>
           </form>
 
@@ -73,7 +83,7 @@
           <div class="content-search-block">
             <form id="content-search-form" class="content-search-form" novalidate role="search" aria-label="חיפוש בתוך הספרים">
               <div class="search-field content-search-field">
-                <button id="content-search-submit" class="content-search-submit" type="submit" aria-label="חפש בתוך הספרים">
+                <button id="content-search-submit" class="content-search-submit" type="submit" tabindex="-1" aria-label="חפש בתוך הספרים">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <circle cx="11" cy="11" r="6.5"></circle>
                     <path d="m16 16 4 4"></path>
@@ -263,6 +273,45 @@
         </div>
       </main>
     </div>
+
+    <dialog id="homeSettingsDialog" class="home-settings-dialog" aria-labelledby="homeSettingsTitle">
+      <header class="dialog-header">
+        <h2 id="homeSettingsTitle">הגדרות דף הבית</h2>
+        <button id="homeSettingsClose" type="button" class="icon-button" aria-label="סגור" autofocus>×</button>
+      </header>
+      <div class="home-settings-body">
+        <section>
+          <h3>כרטיסיות</h3>
+          <label>
+            <span>פתח דף בית חדש בכל לחיצה על הפלוס<small id="home-new-hint">בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.</small></span>
+            <input type="checkbox" role="switch" name="newHome">
+          </label>
+          <label>
+            <span>סגור את דף הבית לאחר פתיחת תוכן<small>רק הכרטיסייה שממנה נפתח ספר, כרטיס או תוסף תיסגר.</small></span>
+            <input type="checkbox" role="switch" name="closeHome">
+          </label>
+        </section>
+        <section>
+          <h3>חיפוש</h3>
+          <label>
+            <span>העבר חיפוש בתוכן ישירות לאוצריא<small>לחיצה על Enter או על זכוכית המגדלת תפתח את החיפוש באוצריא. איתור ספר יישאר בדף הבית.</small></span>
+            <input type="checkbox" role="switch" name="nativeSearch">
+          </label>
+        </section>
+        <section>
+          <h3>תוספים</h3>
+          <label>
+            <span>הצג את כל התוספים<small>בכיבוי, אפשר לבחור אילו תוספים להסתיר. הבחירות הקודמות יישמרו.</small></span>
+            <input type="checkbox" role="switch" name="showAll">
+          </label>
+          <label>
+            <span>הצג את סמלי החנות כשיש חיבור לאינטרנט<small id="home-store-hint">התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.</small></span>
+            <input type="checkbox" role="switch" name="storeIcons">
+          </label>
+        </section>
+      </div>
+      <div id="homeSettingsStatus" role="status" aria-live="polite"></div>
+    </dialog>
 
     <dialog id="hiddenPluginsDialog" class="card-selection-dialog" aria-labelledby="hiddenPluginsTitle">
       <form method="dialog" class="hidden-cards-dialog-form">

@@ -1,0 +1,145 @@
+'use strict';
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  const errors = [];
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 740 } });
+    context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+    // Synthetic, shared WebView origin. No network requests leave this fixture.
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin === 'https://home.test') {
+        return route.fulfill({ path: path.join(root, url.pathname.slice(1)) });
+      }
+      if (url.origin === 'https://otzaria.org' && ['/icon.png', '/logo.webp'].includes(url.pathname)) {
+        return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' });
+      }
+      return route.abort();
+    });
+    await context.addInitScript(() => {
+      window.events = {};
+      window.calls = [];
+      window.offlineMode = false;
+      const plugins = ['one', 'two', 'three'].map(pluginId => ({pluginId, name:pluginId, toolTabIconName:'book_24_regular'}));
+      window.Otzaria = {
+        on(name, fn) { window.events[name] = fn; },
+        call(method, args = {}) {
+          window.calls.push({ method, args });
+          const ok = data => Promise.resolve({success:true,data});
+          if (method === 'storage.get') {
+            if (args.key === 'home_page_hidden_plugins_v1') return ok(['id:one']);
+            return ok(JSON.parse(localStorage.getItem('sdk:' + args.key) || 'null'));
+          }
+          if (method === 'storage.set') {
+            if (window.failWrite) return ok(false);
+            localStorage.setItem('sdk:' + args.key, JSON.stringify(args.value));
+            return ok(true);
+          }
+          if (method === 'app.getConnectivity') return ok({ isOfflineMode:window.offlineMode, hasNetwork:true, isOnline:!window.offlineMode });
+          if (method === 'app.getGrantedPermissions') return ok({permissions:['network.access']});
+          if (method === 'plugin.listInstalled') return ok(plugins);
+          if (method === 'reader.getCurrentState') return ok({ openTabs:[{toolId:'book-home',isSelf:false},{toolId:'book-home',isSelf:true},{toolId:'two'}] });
+          if (method === 'search.getOptions') return ok({});
+          if (method === 'network.fetchStream') return (async function* () {
+            yield { type:'response', status:200 };
+            yield { type:'data',body:JSON.stringify([{pluginId:'one', image:'/icon.png'},{pluginId:'two',image:null},{pluginId:'three',image:'/unavailable.png'}]) };
+          })();
+          if (method === 'reader.openSearchTab' && window.failSearch) return ok(false);
+          if (['reader.openSearchTab','reader.closeTab','plugin.openSelf','plugin.openOther'].includes(method)) return ok(true);
+          return ok([]);
+        }
+      };
+      window.addEventListener('DOMContentLoaded', () => window.events['plugin.boot']({
+        app:{language:'he',version:location.search.includes('older')?'0.9.98.2':'0.9.98.3'},
+        permissions:['network.access'],connectivity:{isOfflineMode:false, isOnline:true}
+      }));
+    });
+    const home = 'https://home.test/index.html';
+    const a = await context.newPage();
+    const b = await context.newPage();
+    await Promise.all([a.goto(home), b.goto(home)]);
+    const count = method => a.evaluate(m => window.calls.filter(c=>c.method===m).length, method);
+    const toggle = async (name, value) => {
+      await a.locator('#homeSettingsDialog input[name="' + name + '"]').setChecked(value);
+      await a.waitForFunction(({name,value}) => JSON.parse(localStorage.getItem('sdk:home_page_preferences_v1')||'{}')[name] === value, {name,value});
+    };
+    await a.waitForSelector('#open-new-home');
+    assert.equal(await a.locator('.plugin-shortcut:visible').count(),3);
+    assert.equal(await a.locator('.plugin-more:visible').count(),0);
+    assert.equal(await count('network.fetchStream'),0);
+    await a.click('#home-settings');
+    assert.deepEqual(await a.locator('[role=switch]').evaluateAll(nodes=>nodes.map(node=>node.checked)),[true,true,false,true,false]);
+    await toggle('newHome',false);
+    await b.locator('#open-new-home').waitFor({state:'hidden'});
+    await toggle('closeHome',false);
+    await toggle('nativeSearch',true);
+    await toggle('showAll',false);
+    await a.click('#homeSettingsClose');
+    await b.waitForSelector('#show-hidden-plugins');
+    assert.equal(await a.locator('.plugin-shortcut:visible').count(),2);
+    assert.equal(await a.locator('#add-card').isVisible(),true);
+    await a.evaluate(()=>window.events['plugin.page_opened']({source:'newTabButton'}));
+    assert.equal(await count('plugin.openSelf'),0);
+    await a.fill('#content-search','שלום');
+    await a.press('#content-search','Enter');
+    await a.waitForFunction(()=>window.calls.some(c=>c.method==='reader.openSearchTab'));
+    await a.click('#content-search-submit');
+    await a.waitForFunction(()=>window.calls.filter(c=>c.method==='reader.openSearchTab').length===2);
+    assert.equal(await count('search.query'),0);
+    assert.equal(await count('reader.closeTab'),0);
+    await b.close();
+    await a.reload();
+    await a.waitForSelector('#show-hidden-plugins');
+    await a.click('#home-settings');
+    assert.deepEqual(await a.locator('[role=switch]').evaluateAll(nodes=>nodes.map(node=>node.checked)),[false,false,true,false,false]);
+    await a.evaluate(()=>window.offlineMode=true);
+    await toggle('storeIcons',true);
+    assert.equal(await count('network.fetchStream'),0);
+    await a.evaluate(()=>{
+      window.offlineMode=false;
+      window.events['settings.changed']({key:'key-offline-mode',newValue:false});
+    });
+    await a.waitForFunction(()=>document.querySelectorAll('[data-icon-source=store]').length===2);
+    assert.equal(await a.locator('[data-plugin-key="id:two"] img').getAttribute('src'),'https://otzaria.org/logo.webp');
+    await a.click('#homeSettingsClose');
+    await a.click('#show-hidden-plugins');
+    await a.waitForSelector('#hiddenPluginsGrid .hidden-plugin-preview img');
+    await a.click('#hiddenPluginsCancelButton');
+    await a.evaluate(()=>{
+      window.offlineMode=true;
+      window.events['settings.changed']({key:'key-offline-mode',newValue:true});
+    });
+    assert.equal(await a.locator('#plugin-shortcuts img').count(),0);
+    await a.click('#home-settings');
+    await toggle('storeIcons',false);
+    await toggle('closeHome',true);
+    await toggle('newHome',true);
+    await a.evaluate(()=>window.failWrite=true);
+    await a.click('input[name=showAll]');
+    await a.waitForSelector('#homeSettingsStatus.error');
+    assert.equal(await a.locator('input[name=showAll]').isChecked(),false);
+    await a.keyboard.press('Escape');
+    await a.waitForSelector('#open-new-home');
+    await a.evaluate(()=>window.failSearch=true);
+    await a.fill('#content-search','שלום');
+    await a.click('#content-search-submit');
+    await a.waitForFunction(()=>document.querySelector('#content-search-status').textContent.includes('לא ניתן'));
+    assert.equal(await count('reader.closeTab'),0);
+    await a.evaluate(()=>window.failSearch=false);
+    await a.click('#content-search-submit');
+    await a.waitForFunction(()=>window.calls.some(c=>c.method==='reader.closeTab' && c.args.index===1));
+    await a.goto(home+'?older');
+    await a.click('#home-settings');
+    assert.equal(await a.locator('input[name=newHome]').isDisabled(),true);
+    assert.equal(await a.locator('#open-new-home').isVisible(),false);
+    await a.setViewportSize({width:340,height:430});
+    assert.equal(await a.locator('#homeSettingsDialog').evaluate(n=>n.scrollWidth<=n.clientWidth),true);
+    assert.deepEqual(errors,[]);
+    console.log('Home settings passed: two tabs, persistence, direct search, optional network, hidden Store images, offline fallback, failed saves, older host.');
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -188,6 +188,7 @@
   let activeCardsSave = null;
   let pendingCardsSave = null;
   let cardsSaveRevision = 0;
+  let loadedCardsLocalSnapshot = null;
   let cardsFutureStorageBlocked = false;
   let editingCardId = null;
   let editingCardBooks = [];
@@ -1430,7 +1431,7 @@
         contentSearchInput.value = query;
         contentSearchClearButton.classList.remove('hidden');
         closeContentSearchHistory();
-        void runContentSearch();
+        void submitHomeContentSearch();
       });
       remove.type = 'button';
       remove.className = 'content-history-delete';
@@ -1637,8 +1638,20 @@
     return { query: nativeQuery, autoSearch, settings: nativeSettings };
   }
 
+  async function submitHomeContentSearch() {
+    if (homeSettingsLoad) await homeSettingsLoad;
+    if (!homeSettings.nativeSearch) return runContentSearch();
+    if (!contentSearchInput.value.trim()) {
+      contentSearchInput.focus();
+      contentSearchStatus.textContent = t('יש להזין מילות חיפוש תחילה.');
+      return;
+    }
+    return openNativeContentSearch();
+  }
+
   async function openNativeContentSearch() {
     await ensureContentSearchReady();
+    if (contentNativeSearchButton.disabled) return;
     const rawQuery = String(contentSearchInput.value || contentSearchEffectiveQuery || '').trim();
     if (!rawQuery) {
       contentSearchInput.focus();
@@ -1655,6 +1668,7 @@
       contentSearchStatus.textContent = settings.regexEnabled
         ? 'ביטוי Regex נפתח לעריכה באוצריא. בדוק את התחביר ואת הרגישות לאותיות לפני הפעלה; למנועים כללים שונים.'
         : 'החיפוש נפתח באוצריא עם ההיקף והאפשרויות הנתמכות. מיון וקיבוץ נקבעים בהגדרות אוצריא.';
+      await closeHomeAfterNavigation();
     } catch (error) {
       contentSearchStatus.textContent = `${t('לא ניתן לפתוח את החיפוש המובנה של אוצריא.')} ${t(String(error?.message || error))}`;
       console.warn('[book-home] Native search handoff failed', error);
@@ -1851,11 +1865,8 @@
         try {
           const response = await window.Otzaria.call('reader.openBook', payload);
           if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
-          // Keep the search/results intact after opening. Otzaria itself owns
-          // the search mark inside the reader; the plugin must not add manual marks.
-          // when the user returns to the home tab, the original query and settings
-          // remain available in the search panel.
           closeContentSearchHistory();
+          await closeHomeAfterNavigation();
         } catch (error) {
           contentSearchStatus.textContent = 'לא ניתן לפתוח את התוצאה.';
           console.error('[home-page] Content search result could not be opened', error);
@@ -2856,6 +2867,208 @@
     return response?.success === true ? response.data : response;
   }
 
+  const HOME_SETTINGS_KEY = 'home_page_preferences_v1';
+  const homeSettingsDefaults = Object.freeze({
+    newHome: true, closeHome: true, nativeSearch: false, showAll: true, storeIcons: false
+  });
+  let homeSettings = homeSettingsDefaults;
+  let homeSettingsLoad = null;
+  let homeSettingsReady = false;
+  let homeSettingsSaving = false;
+  let supportsNewHome = true;
+  const settingsDialog = document.getElementById('homeSettingsDialog');
+  const settingsTrigger = document.getElementById('home-settings');
+  const newHomeButton = document.getElementById('open-new-home');
+  const settingsStatus = document.getElementById('homeSettingsStatus');
+
+  function showHomeSettingsStatus(message = 'השינויים נשמרים אוטומטית', error = false) {
+    settingsStatus.textContent = t(message);
+    settingsStatus.classList.toggle('error', error);
+  }
+
+  function syncHomeSettingsControls() {
+    const network = grantedPermissions.has('network.access');
+    for (const control of settingsDialog.querySelectorAll('input[role="switch"]')) {
+      const unsupported = control.name === 'newHome' && !supportsNewHome;
+      control.checked = !unsupported && homeSettings[control.name];
+      control.disabled = !homeSettingsReady || unsupported ||
+        (control.name === 'storeIcons' && !network && !control.checked);
+    }
+    document.getElementById('home-new-hint').textContent = t(supportsNewHome
+      ? 'בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.'
+      : 'פתיחת כמה דפי בית זמינה מאוצריא 0.9.98.3.');
+    document.getElementById('home-store-hint').textContent = t(network
+      ? 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.'
+      : 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.');
+  }
+
+  function applyHomeSettings(value) {
+    const previous = homeSettings;
+    const initial = !homeSettingsReady;
+    homeSettings = value;
+    homeSettingsReady = true;
+    newHomeButton.classList.toggle('hidden', !supportsNewHome || !value.newHome);
+    if (previous.showAll !== value.showAll) {
+      if (value.showAll) {
+        if (document.querySelector('.plugin-actions-menu')) closeCardActionsMenus();
+        if (hiddenPluginsDialog.open) closeHiddenPluginsDialog();
+      }
+      applyHiddenPluginVisibility();
+    }
+    syncHomeSettingsControls();
+    if (!initial && previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
+  }
+
+  async function readHomeSettings() {
+    const data = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: HOME_SETTINGS_KEY }));
+    if (data != null && (typeof data !== 'object' || Array.isArray(data))) throw new Error('Invalid home settings');
+    const settings = { ...homeSettingsDefaults };
+    for (const key of Object.keys(settings)) {
+      if (typeof data?.[key] === 'boolean') settings[key] = data[key];
+    }
+    return settings;
+  }
+
+  function refreshHomeSettings() {
+    if (homeSettingsLoad) return homeSettingsLoad;
+    const request = readHomeSettings().then(settings => {
+      applyHomeSettings(settings);
+      showHomeSettingsStatus();
+    }).catch(() => {
+      showHomeSettingsStatus('טעינת ההגדרות נכשלה. יש לפתוח את ההגדרות מחדש.', true);
+      syncHomeSettingsControls();
+    }).finally(() => {
+      if (homeSettingsLoad === request) homeSettingsLoad = null;
+    });
+    homeSettingsLoad = request;
+    return request;
+  }
+
+  // Only transmit an invalidation signal. The plugin's SDK storage is the
+  // source of truth even in WebViews without shared localStorage.
+  function notifyHomeTabs(key) {
+    try { localStorage.setItem(key + ':changed', Date.now() + '-' + Math.random()); }
+    catch { /* Suspended or isolated WebViews read again on activation. */ }
+  }
+
+  async function saveHomeSetting(name, checked) {
+    if (homeSettingsSaving || !homeSettingsReady || !Object.hasOwn(homeSettingsDefaults, name)) return;
+    homeSettingsSaving = true;
+    showHomeSettingsStatus('שומר שינויים…');
+    const save = async () => {
+      const latest = await readHomeSettings();
+      latest[name] = checked;
+      const result = unwrapHostResponse(await window.Otzaria.call('storage.set', {
+        key: HOME_SETTINGS_KEY, value: latest
+      }));
+      if (result === false) throw new Error('Home settings write rejected');
+      applyHomeSettings(latest);
+      notifyHomeTabs(HOME_SETTINGS_KEY);
+    };
+    try {
+      if (homeSettingsLoad) await homeSettingsLoad;
+      if (window.isSecureContext && location.origin !== 'null' && navigator.locks) await navigator.locks.request('book-home:preferences', save);
+      else await save();
+      showHomeSettingsStatus();
+    } catch {
+      syncHomeSettingsControls();
+      showHomeSettingsStatus('לא ניתן לשמור את השינוי. ההגדרה הקודמת נשמרה.', true);
+    } finally {
+      homeSettingsSaving = false;
+    }
+  }
+
+  window.addEventListener('storage', event => {
+    if (event.key === HOME_SETTINGS_KEY + ':changed' && !homeSettingsSaving) {
+      void Promise.resolve(homeSettingsLoad).then(refreshHomeSettings);
+    } else if (event.key === HIDDEN_PLUGIN_KEYS_STORAGE + ':changed' && !hiddenPluginPreferencesSaving) {
+      hiddenPluginPreferencesLoaded = false;
+      void ensureHiddenPluginPreferences().then(applyHiddenPluginVisibility);
+    }
+  });
+
+  settingsTrigger.addEventListener('click', () => {
+    syncHomeSettingsControls();
+    if (!homeSettingsSaving) void refreshHomeSettings();
+    settingsDialog.showModal();
+  });
+  document.getElementById('homeSettingsClose').addEventListener('click', () => settingsDialog.close());
+  settingsDialog.addEventListener('close', () => settingsTrigger.focus({ preventScroll: true }));
+  settingsDialog.addEventListener('click', event => {
+    if (homeSettingsSaving && event.target.closest('label')) event.preventDefault();
+  });
+  settingsDialog.addEventListener('change', event => {
+    const control = event.target;
+    if (control.matches('input[role="switch"]:enabled')) void saveHomeSetting(control.name, control.checked);
+  });
+
+  // The unmodified host delivers the same event for a newly created primary
+  // tab and for focusing an existing primary. Consume the first opening of a
+  // fresh document, never a time window. A restored or interacted-with tab
+  // is already established. Explicit requests do not pass through this gate.
+  let homeFirstOpenPending = true;
+  let homeClosePending = false;
+
+  function markHomeInstanceUsed() {
+    homeFirstOpenPending = false;
+  }
+
+  async function requestNewHomeTab() {
+    if (homeSettingsLoad) await homeSettingsLoad;
+    if (!supportsNewHome || !homeSettingsReady || !homeSettings.newHome) return false;
+    markHomeInstanceUsed();
+    try {
+      // Start every request immediately. The host may suspend this WebView
+      // before its RPC response arrives; waiting on a previous response
+      // would prevent subsequent native + requests reaching the host.
+      const result = unwrapHostResponse(await window.Otzaria.call('plugin.openSelf', {
+        newTab: true, param: { source: 'book-home-new-instance' }
+      }));
+      if (result !== true) throw new Error('plugin.openSelf returned false');
+      return true;
+    } catch (error) {
+      console.warn('[book-home] New home tab could not be opened', error);
+      showPluginSnack(t('לא ניתן לפתוח דף בית נוסף. יש לבדוק את תמיכת גרסת אוצריא במופעים מרובים.'));
+      return false;
+    }
+  }
+
+  function handleHomeNewTabRequest(data) {
+    const initial = homeFirstOpenPending;
+    markHomeInstanceUsed();
+    if (data?.source !== 'newTabButton' || initial) return Promise.resolve(false);
+    return requestNewHomeTab();
+  }
+
+  async function closeHomeAfterNavigation(targetPluginId = null) {
+    if (homeSettingsLoad) await homeSettingsLoad;
+    if (!homeSettingsReady || !homeSettings.closeHome || homeClosePending) return false;
+    homeClosePending = true;
+    try {
+      // Never guess using the title or the active tab: several home tabs can
+      // exist, and the newly opened reader is already active.
+      for (let attempt = 0; attempt < (targetPluginId ? 12 : 1); attempt++) {
+        const state = unwrapHostResponse(await window.Otzaria.call('reader.getCurrentState', {}));
+        const tabs = Array.isArray(state?.openTabs) ? state.openTabs : [];
+        const own = tabs.flatMap((tab, i) => tab?.isSelf === true ? [i] : []);
+        if (own.length !== 1) return false;
+        if (targetPluginId && !tabs.some(tab => tab?.toolId === targetPluginId && tab.isSelf !== true)) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        // Never close an editor with a pending draft or save.
+        if (!homeSettings.closeHome || homeSettingsSaving || cardEditor.open || activeCardsSave || pendingCardsSave) return false;
+        return unwrapHostResponse(await window.Otzaria.call('reader.closeTab', { index: own[0] })) === true;
+      }
+      return false;
+    } catch (error) {
+      console.warn('[book-home] Could not close the originating home tab', error);
+      return false;
+    } finally {
+      homeClosePending = false;
+    }
+  }
+
   const HOST_RETRY_DELAYS_MS = Object.freeze([80, 220, 500]);
 
   async function callHostWithRetry(method, params = {}, { retries = 2, isCurrent = () => true } = {}) {
@@ -3214,6 +3427,7 @@
 
     try {
       const raw = localStorage.getItem(CARDS_STORAGE_KEY);
+      loadedCardsLocalSnapshot = raw;
       if (raw != null) {
         const candidate = parseCardsStorageCandidate(JSON.parse(raw), 'local');
         if (candidate) candidates.push(candidate);
@@ -3321,12 +3535,24 @@
   async function writeCardsSnapshot(entry) {
     activeCardsSave = entry;
     try {
+      // Shared local storage is the synchronous cross-instance revision guard.
+      // Do not overwrite a more recent snapshot from another home tab.
+      let latestLocalSnapshot;
+      try { latestLocalSnapshot = localStorage.getItem(CARDS_STORAGE_KEY); }
+      catch (_) { latestLocalSnapshot = undefined; }
+      if (latestLocalSnapshot !== undefined && latestLocalSnapshot !== loadedCardsLocalSnapshot) {
+        const error = new Error('הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית לפני השמירה.');
+        error.code = 'CARD_SAVE_STALE_INSTANCE';
+        throw error;
+      }
       const envelope = makeCardsStorageEnvelope(JSON.parse(entry.serialized));
       let localError = null;
       let sdkError = null;
 
       try {
-        localStorage.setItem(CARDS_STORAGE_KEY, JSON.stringify(envelope));
+        const serialized = JSON.stringify(envelope);
+        localStorage.setItem(CARDS_STORAGE_KEY, serialized);
+        loadedCardsLocalSnapshot = serialized;
       } catch (error) {
         localError = error;
         console.warn('[home-page] Local card backup failed', error);
@@ -5979,6 +6205,7 @@
       cardsStatus.textContent = (layoutFailures.length || missing.length
         ? `הכרטיס „${card.name}” נפתח חלקית.` : `הכרטיס „${card.name}” נפתח.`) + (notices.length ? ' ' + notices.join(' ') : '');
       logCardEvent(layoutFailures.length || missing.length ? 'warn' : 'info', 'complete', { cardId: openId, completed, layoutFailures, missing: missing.length, missingHistory });
+      if (!layoutFailures.length && !missing.length && completed > 0) await closeHomeAfterNavigation();
     } catch (error) {
       const details = hostErrorDetails(error);
       cardsStatus.textContent = `פתיחת הכרטיס „${card.name}” ${completed ? 'הושלמה חלקית' : 'נכשלה'} (${completed} מיקומים אומתו). ${error?.message || details.code}`;
@@ -6273,7 +6500,7 @@
         // Read the current DOM: shortcuts may have changed during loading.
         for (const node of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
           const name = node.dataset.reportedIconName;
-          if (name) renderInstalledPluginToolIcon(node, { toolTabIconName: name });
+          if (name && node.dataset.iconSource !== 'store') renderInstalledPluginToolIcon(node, { toolTabIconName: name });
         }
       };
       script.onerror = () => {
@@ -6375,9 +6602,9 @@
     try {
       // API חדש: פתיחת תוסף אחר דרך PluginPageLauncher.
       // ההרשאה הייעודית היא plugin.open_other.
-      await window.Otzaria.call('plugin.openOther', {
-        pluginId
-      });
+      const response = await window.Otzaria.call('plugin.openOther', { pluginId });
+      if (unwrapHostResponse(response) !== true) throw new Error('plugin.openOther returned false');
+      await closeHomeAfterNavigation(pluginId);
     } catch (error) {
       // Surface the host/API failure directly; no alternate opening route is used.
       showPluginSnack(pluginOpenFailureMessage(error, pluginName));
@@ -6698,6 +6925,231 @@
     return true;
   }
 
+  function normalizePluginCatalogName(value) {
+    return String(value || '')
+      .normalize('NFKC')
+      .replace(/[\u0591-\u05C7]/g, '')
+      .replace(/[״“”„"'׳`´’‘]/g, '')
+      .replace(/[‐‑‒–—−_-]+/g, ' ')
+      .replace(/\+/g, ' plus ')
+      .replace(/[()[\]{}:;,.!?/\\|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLocaleLowerCase('he');
+  }
+
+  function catalogPluginIndexes(catalog) {
+    const byName = new Map();
+    const byNormalizedName = new Map();
+    const byStableId = new Map();
+
+    for (const plugin of Array.isArray(catalog) ? catalog : []) {
+      const name = String(plugin?.name || '').trim();
+      if (name && !byName.has(name)) byName.set(name, plugin);
+
+      const normalizedName = normalizePluginCatalogName(name);
+      if (normalizedName && !byNormalizedName.has(normalizedName)) {
+        byNormalizedName.set(normalizedName, plugin);
+      }
+
+      // The public catalogue currently exposes a server-side id/slug, while
+      // future versions may also expose the manifest/plugin id. Index every
+      // explicitly named stable-id field, but never assume a server id equals
+      // an Otzaria manifest id unless the values actually match.
+      for (const candidate of [
+        plugin?.pluginId,
+        plugin?.manifestId,
+        plugin?.packageId,
+        plugin?.id,
+        plugin?.slug
+      ]) {
+        const key = String(candidate || '').trim();
+        if (key && !byStableId.has(key)) byStableId.set(key, plugin);
+      }
+    }
+
+    return { byName, byNormalizedName, byStableId };
+  }
+
+  function findCatalogPlugin(installedPlugin, indexes) {
+    const pluginId = String(installedPlugin?.pluginId || '').trim();
+    if (pluginId) {
+      const idMatch = indexes.byStableId.get(pluginId);
+      if (idMatch) return idMatch;
+    }
+
+    const name = String(installedPlugin?.name || '').trim();
+    if (name) {
+      const exact = indexes.byName.get(name);
+      if (exact) return exact;
+
+      const normalized = normalizePluginCatalogName(name);
+      if (normalized) {
+        const normalizedMatch = indexes.byNormalizedName.get(normalized);
+        if (normalizedMatch) return normalizedMatch;
+      }
+    }
+
+    return null;
+  }
+
+  // Store images are an explicit opt-in. Keep the local Tools glyph in place
+  // until the corresponding image is loaded, including for hidden shortcuts.
+  const STORE_ORIGIN = 'https://otzaria.org';
+  let hostOffline = false;
+  let hostConnectivityKnown = false;
+  let connectivityGeneration = 0;
+  let storeCatalog = null;
+  let storeRequest = null;
+  let storeRetryAfter = 0;
+
+  function storeAllowed() {
+    return homeSettings.storeIcons && grantedPermissions.has('network.access') &&
+      !hostOffline && navigator.onLine !== false;
+  }
+
+  // A connected computer can still be in Otzaria's explicit offline mode.
+  // Ignore delayed connectivity replies after the mode or permissions change.
+  async function refreshStoreConnectivity() {
+    const generation = ++connectivityGeneration;
+    if (!homeSettings.storeIcons || !grantedPermissions.has('network.access') || navigator.onLine === false) {
+      hostConnectivityKnown = false;
+      return syncStoreIcons();
+    }
+    if (!runtimeBackgroundActive()) return;
+    hostConnectivityKnown = false;
+    try {
+      const info = unwrapHostResponse(await window.Otzaria.call('app.getConnectivity', {}));
+      if (generation !== connectivityGeneration) return;
+      hostOffline = info?.isOfflineMode === true || info?.isOnline === false || info?.hasNetwork === false;
+    } catch {
+      if (generation !== connectivityGeneration) return;
+      hostOffline = true;
+    }
+    hostConnectivityKnown = true;
+    return syncStoreIcons();
+  }
+
+  function stopStoreRequests() {
+    storeRequest?.abort();
+    storeRequest = null;
+  }
+
+  async function fetchStoreCatalog(signal) {
+    const stream = window.Otzaria.call('network.fetchStream', { url: STORE_ORIGIN + '/api/plugins' });
+    const iterator = stream[Symbol.asyncIterator]();
+    const cancel = () => { void Promise.resolve(iterator.return?.()).catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    let ok = false, body = '', done = false;
+    try {
+      while (!signal.aborted) {
+        const step = await iterator.next();
+        if (step.done) { done = true; break; }
+        const chunk = step.value;
+        if (chunk?.type === 'response') ok = chunk.ok === true || (chunk.status >= 200 && chunk.status < 300);
+        if (chunk?.type === 'data') {
+          body += String(chunk.body || '');
+          if (body.length > 2 * 1024 * 1024) throw new Error('Store catalog too large');
+        }
+      }
+      if (!done || !ok || signal.aborted) throw new Error('Store catalog unavailable');
+      const list = JSON.parse(body);
+      if (!Array.isArray(list)) throw new Error('Invalid Store catalog');
+      return catalogPluginIndexes(list);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (!done && !signal.aborted) cancel();
+    }
+  }
+
+  function storeIconUrl(record) {
+    const value = String(record?.image || '').trim();
+    if (!value) return STORE_ORIGIN + '/logo.webp';
+    if (!value.startsWith('/') && !value.startsWith(STORE_ORIGIN + '/')) return null;
+    try {
+      const url = new URL(value, STORE_ORIGIN);
+      return url.origin === STORE_ORIGIN && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+  }
+
+  function loadStoreIcon(node, url, signal) {
+    if (!url || signal.aborted) return;
+    return new Promise(resolve => {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.referrerPolicy = 'no-referrer';
+      const finish = () => {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', cancel);
+        image.onload = image.onerror = null;
+        resolve();
+      };
+      const cancel = () => { finish(); image.removeAttribute('src'); };
+      const timeout = setTimeout(cancel, 10000);
+      signal.addEventListener('abort', cancel, { once: true });
+      image.onerror = finish;
+      image.onload = () => {
+        if (!signal.aborted && node.isConnected && storeAllowed()) {
+          node.replaceChildren(image);
+          node.dataset.iconSource = 'store';
+          updateHiddenPluginPreview(node);
+        }
+        finish();
+      };
+      image.src = url;
+    });
+  }
+
+  async function syncStoreIcons() {
+    if (!storeAllowed()) {
+      stopStoreRequests();
+      storeCatalog = null;
+      storeRetryAfter = 0;
+      for (const icon of pluginShortcuts.querySelectorAll('[data-icon-source="store"]')) {
+        renderInstalledPluginToolIcon(icon, { toolTabIconName: icon.dataset.reportedIconName });
+      }
+      return;
+    }
+    if (!hostConnectivityKnown || storeRequest || !runtimeBackgroundActive() || Date.now() < storeRetryAfter) return;
+    const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon:not([data-icon-source="store"])')];
+    if (!pending.length) return;
+    const request = new AbortController();
+    const { signal } = request;
+    storeRequest = request;
+    const timeout = setTimeout(() => {
+      if (storeRequest === request) {
+        stopStoreRequests();
+        storeRetryAfter = Date.now() + 30000;
+      }
+    }, 15000);
+    try {
+      if (!storeCatalog) {
+        const indexes = await fetchStoreCatalog(signal);
+        if (signal.aborted) return;
+        storeCatalog = indexes;
+      }
+      clearTimeout(timeout);
+      const worker = async () => {
+        while (pending.length && !signal.aborted) {
+          const node = pending.shift();
+          if (!node.isConnected) continue;
+          const button = node.closest('.plugin-shortcut');
+          const record = findCatalogPlugin({ pluginId: button.dataset.pluginId, name: button.dataset.pluginName }, storeCatalog);
+          await loadStoreIcon(node, storeIconUrl(record), signal);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+    } catch {
+      if (!signal.aborted) storeRetryAfter = Date.now() + 30000;
+    } finally {
+      clearTimeout(timeout);
+      if (storeRequest === request) storeRequest = null;
+    }
+  }
+
+  window.addEventListener('offline', refreshStoreConnectivity);
+  window.addEventListener('online', refreshStoreConnectivity);
+
   function installedPluginKey(plugin) {
     const id = String(plugin?.pluginId || '').trim();
     return id ? `id:${id}` : `name:${String(plugin?.name || '').trim()}`;
@@ -6732,7 +7184,8 @@
   function applyHiddenPluginVisibility() {
     let count = 0;
     for (const wrapper of pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap')) {
-      const hidden = hiddenPluginKeys.has(wrapper.dataset.pluginKey);
+      const hidden = !homeSettings.showAll && hiddenPluginKeys.has(wrapper.dataset.pluginKey);
+      wrapper.querySelector('.plugin-more').classList.toggle('hidden', homeSettings.showAll);
       wrapper.dataset.userHidden = String(hidden);
       wrapper.classList.toggle('hidden', hidden);
       if (hidden) count++;
@@ -6810,13 +7263,14 @@
 
   function closeHiddenPluginsDialog() {
     if (hiddenPluginsDialog.open) hiddenPluginsDialog.close();
+    hiddenPluginsGrid.replaceChildren();
     showHiddenPluginsButton.setAttribute('aria-expanded', 'false');
     const target = homeNavVisible(showHiddenPluginsButton) ? showHiddenPluginsButton : homeNavPluginItems()[0] || input;
     target.focus({ preventScroll: true });
   }
 
   async function changeHiddenPluginPreferences(keys, hide) {
-    if (hiddenPluginPreferencesSaving) return false;
+    if (homeSettings.showAll || hiddenPluginPreferencesSaving) return false;
     hiddenPluginPreferencesSaving = true;
     updateHiddenPluginsShowButton();
     try {
@@ -6833,6 +7287,7 @@
       }));
       if (saved === false) throw new Error('Preferences not saved');
       hiddenPluginKeys = next;
+      notifyHomeTabs(HIDDEN_PLUGIN_KEYS_STORAGE);
       applyHiddenPluginVisibility();
       return true;
     } catch (error) {
@@ -6852,6 +7307,7 @@
   }
 
   function openPluginActionsMenu(installedPlugin, anchor) {
+    if (homeSettings.showAll) return;
     const wasOpen = anchor.getAttribute('aria-expanded') === 'true';
     closeCardActionsMenus();
     if (wasOpen) { anchor.focus({ preventScroll: true }); return; }
@@ -6942,6 +7398,7 @@
     });
     pluginShortcuts.replaceChildren(fragment, showHiddenPluginsWrap);
     applyHiddenPluginVisibility();
+    syncStoreIcons();
     pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
   }
 
@@ -7012,7 +7469,8 @@
         if (icon.dataset.reportedIconName !== name) {
           button.dataset.reportedToolTabIconName = name;
           button.dataset.toolTabIconName = name || 'puzzle_piece_24_regular';
-          renderInstalledPluginToolIcon(icon, plugin);
+          if (icon.dataset.iconSource === 'store') icon.dataset.reportedIconName = name;
+          else renderInstalledPluginToolIcon(icon, plugin);
         }
       }
       for (const [key, wrapper] of existing) {
@@ -7020,6 +7478,7 @@
       }
       pluginShortcuts.append(fragment, showHiddenPluginsWrap);
       applyHiddenPluginVisibility();
+      syncStoreIcons();
       pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
     } catch (error) {
       console.warn('[home-page] Could not sync installed plugins incrementally', error);
@@ -7163,6 +7622,7 @@
           const response = await window.Otzaria.call('reader.openBook', cardBookOpenPayload(book, book.index, true));
           if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
           closedHistoryStatus.textContent = '';
+          await closeHomeAfterNavigation();
         } catch (error) {
           closedHistoryStatus.textContent = 'פתיחת הספר נכשלה.';
           button.disabled = false;
@@ -7963,6 +8423,7 @@
       input.value = '';
       clearResults();
       setStatus('');
+      await closeHomeAfterNavigation();
     } catch (error) {
       setStatus('לא ניתן לפתוח את הספר.', true);
       console.error('[home-page] Search result could not be opened', {
@@ -8382,7 +8843,7 @@
     event.preventDefault();
     contentSearchClearButton.classList.toggle('hidden', !contentSearchInput.value);
     closeContentSearchHistory();
-    void runContentSearch();
+    void submitHomeContentSearch();
   });
 
   contentNativeSearchButton.addEventListener('click', () => {
@@ -8425,7 +8886,7 @@
     if (typeof contentSearchForm.requestSubmit !== 'function') {
       contentSearchClearButton.classList.toggle('hidden', !contentSearchInput.value);
       closeContentSearchHistory();
-      void runContentSearch();
+      void submitHomeContentSearch();
     }
   });
 
@@ -9148,6 +9609,9 @@
     clearTimeout(debounceTimer);
     closedHistoryRefreshPending = null;
     pluginInstalledSyncPending = false;
+    ++connectivityGeneration;
+    hostConnectivityKnown = false;
+    stopStoreRequests();
     stopClosedBooksMonitor();
     // Non-stream SDK calls may already be running, but no queued request or
     // follow-on tree/metadata chain may start after this point.
@@ -9158,6 +9622,7 @@
   function resumeRuntimeBackgroundWork() {
     runtimePaused = false;
     pumpBookMetadataQueue();
+    if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
   }
 
   refreshClosedHistoryButton.addEventListener('click', () => void loadClosedHistory({ force: true, resetExpansion: true }));
@@ -9272,11 +9737,21 @@
     }
   });
 
+  newHomeButton.addEventListener('click', () => { void requestNewHomeTab(); });
+  document.addEventListener('pointerdown', markHomeInstanceUsed, true);
+  document.addEventListener('keydown', markHomeInstanceUsed, true);
+
   window.Otzaria.on('plugin.boot', (payload) => {
+    if (payload?.restore) markHomeInstanceUsed();
     pluginSuspended = false;
     runtimePaused = false;
     window.HomeDiagnostics?.attachSdk?.();
     contentSearchHostVersion = String(payload?.app?.version || '');
+    supportsNewHome = comparePluginVersions(contentSearchHostVersion, '0.9.98.3') >= 0 ||
+      (/^0\.9\.98(?:\+|$)/.test(contentSearchHostVersion) &&
+       Number(payload?.app?.buildNumber || contentSearchHostVersion.split('+')[1]) >= 809);
+    hostOffline = payload?.connectivity?.isOfflineMode === true || payload?.connectivity?.isOnline === false;
+    const settingsReady = refreshHomeSettings();
     focusBookSearchOnActivation({ force: true });
     applyTheme(payload?.theme);
     applyHostLanguage(payload?.app?.language || 'he', payload?.app?.textDirection || 'rtl');
@@ -9290,7 +9765,9 @@
     void loadClosedHistory({ force: true, resetExpansion: true });
     startClosedBooksMonitor();
     void ensureReferenceFinderSettings();
-    void syncGrantedPermissions(payload?.permissions).then(() => {
+    void Promise.all([settingsReady, syncGrantedPermissions(payload?.permissions)]).then(() => {
+      syncHomeSettingsControls();
+      if (homeSettings.storeIcons) void refreshStoreConnectivity();
       initializeInstalledPluginShortcutsOnce();
     });
     void Promise.resolve().then(() => window.Otzaria.call('plugin.setNewTabPage', { enabled: true })).catch((error) => {
@@ -9299,6 +9776,8 @@
   });
 
   window.Otzaria.on('plugin.page_opened', (data) => {
+    if (pluginSuspended && !homeSettingsSaving) void refreshHomeSettings();
+    void handleHomeNewTabRequest(data);
     if (data?.openedBy === 'study-links') void receiveStudyLinksTransfer(data);
     pluginSuspended = false;
     resumeRuntimeBackgroundWork();
@@ -9312,6 +9791,7 @@
   });
 
   window.Otzaria.on('plugin.suspended', () => {
+    markHomeInstanceUsed();
     if (pendingCardOpenResume) {
       logCardEvent('info', 'plugin.suspendedDuringOpen', pendingCardOpenResume);
     }
@@ -9327,6 +9807,11 @@
   });
 
   window.Otzaria.on('plugin.resumed', () => {
+    markHomeInstanceUsed();
+    if (!homeSettingsSaving) void refreshHomeSettings();
+    if (!hiddenPluginPreferencesSaving) hiddenPluginPreferencesLoaded = false;
+    // Another instance may have saved cards while this one was suspended.
+    if (!cardEditor.open && !activeCardsSave && !pendingCardsSave) cardsLoadPromise = loadCards();
     pluginSuspended = false;
     resumeRuntimeBackgroundWork();
     void resumeContentSearchPresentation();
@@ -9338,9 +9823,11 @@
     void syncHostLanguage();
     // Resume checks only whether plugins were added/removed. Existing shortcut
     // and icon DOM nodes are preserved, so there is no visual refresh or blink.
-    void syncGrantedPermissions().then(() =>
-      syncInstalledPluginShortcutsIncrementally()
-    );
+    void syncGrantedPermissions().then(() => {
+      syncHomeSettingsControls();
+      void refreshStoreConnectivity();
+      return syncInstalledPluginShortcutsIncrementally();
+    });
     setTimeout(() => { void syncHostLanguage(); }, 60);
     focusBookSearchOnActivation({ force: true });
     void loadClosedHistory({ force: true, resetExpansion: true });
@@ -9351,6 +9838,8 @@
     const permissions = Array.isArray(payload?.permissions) ? payload.permissions : [];
     permissionsRevision += 1;
     grantedPermissions = new Set(permissions.map(String));
+    syncHomeSettingsControls();
+    void refreshStoreConnectivity();
     void syncInstalledPluginShortcutsIncrementally();
   });
 
@@ -9441,6 +9930,17 @@
   }
 
   window.Otzaria.on('settings.changed', (payload) => {
+    if (payload?.key === 'key-offline-mode') {
+      if (payload.newValue === true) {
+        ++connectivityGeneration;
+        hostOffline = true;
+        hostConnectivityKnown = true;
+        void syncStoreIcons();
+      } else {
+        void refreshStoreConnectivity();
+      }
+      return;
+    }
     if (payload?.key === 'key-settings-language' && payload?.newValue != null) {
       applyHostLanguage(String(payload.newValue));
       return;

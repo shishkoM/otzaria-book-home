@@ -103,6 +103,7 @@ const fs = require('node:fs');
           if (method === 'storage.get') {
             if (args.key === 'home_page_plugin_icon_catalog_v1') return Promise.resolve({ success: true, data: catalog });
             if (args.key === 'home_page_plugin_icon_last_full_refresh_v1') return Promise.resolve({ success: true, data: Date.now() });
+            if (args.key === 'home_page_preferences_v1') return Promise.resolve({ success: true, data: {showAll:false} });
             if (args.key === 'home_page_hidden_plugins_v1') return Promise.resolve({ success: true, data: JSON.parse(localStorage.getItem(args.key) || 'null') });
             return Promise.resolve({ success: true, data: null });
           }

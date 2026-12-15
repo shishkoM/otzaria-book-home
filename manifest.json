@@ -16,6 +16,7 @@
     "reader.toolbar",
     "history.read",
     "search.fulltext.read",
+    "network.access",
     "app.startup_contributions",
     "navigation.write",
     "plugin.open_other",
@@ -32,7 +33,8 @@
       "order": 900,
       "allowOrderBeforeBuiltIns": false,
       "defaultPinned": true,
-      "iconName": "home_24_regular"
+      "iconName": "home_24_regular",
+      "allowMultipleInstances": true
     },
     "startup": {
       "toolbarItems": [
@@ -60,5 +62,12 @@
         }
       ]
     }
+  },
+  "network": {
+    "enabled": true,
+    "required": false,
+    "allowlist": [
+      "https://otzaria.org"
+    ]
   }
 }

@@ -43,12 +43,20 @@ test('exact host names, namespace precedence, variants and old/current release m
   }
 });
 
-test('the source no longer contains a Store icon fetch or heuristic by plugin name', () => {
-  assert.doesNotMatch(source, /applyStoreVisual|network\.fetchStream|home_page_plugin_icon_catalog|otzaria\.org\/logo|BUNDLED_PLUGIN_ICONS/);
+test('Store images are opt-in and limited to the Otzaria origin', () => {
+  const context = vm.createContext({ URL, STORE_ORIGIN: 'https://otzaria.org' });
+  const start = source.indexOf('  function storeIconUrl(');
+  vm.runInContext(source.slice(start, source.indexOf('\n  }', start)+4), context);
+  for (const image of ['//evil.invalid/icon', '/\\evil.invalid/icon', 'http://otzaria.org/a', 'https://otzaria.org.evil.invalid/a', 'data:image/png,42']) {
+    assert.equal(context.storeIconUrl({image}), null);
+  }
+  assert.equal(context.storeIconUrl({image:'/image.png'}),'https://otzaria.org/image.png');
+  assert.equal(context.storeIconUrl(null),'https://otzaria.org/logo.webp');
   assert.equal(resolver(undefined)('book_24_regular'), null);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   assert.equal(manifest.version, '0.1.5');
-  assert.ok(!manifest.permissions.includes('network.access'));
+  assert.ok(manifest.permissions.includes('network.access'));
+  assert.deepEqual(manifest.network, {enabled:true, required:false, allowlist:['https://otzaria.org']});
 });
 
 test('generated icon catalog covers every supported Fluent entry and released Otzaria alias', () => {
