@@ -156,12 +156,12 @@ const fs = require('node:fs');
     assert.ok(iconData[0].mask.includes('data:image/svg+xml'));
     assert.ok(iconData[1].glyph.codePointAt(0) > 0);
     assert.notEqual(iconData[1].glyph, iconData[2].glyph);
-    assert.equal(iconData[1].color, 'rgb(137, 86, 9)');
-    assert.equal(iconData[0].background, 'rgb(137, 86, 9)');
+    assert.equal(iconData[1].color, 'rgb(186, 139, 6)');
+    assert.equal(iconData[0].background, 'rgb(186, 139, 6)');
     assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentRegular')), true);
     assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentFilled')), true);
     await icons.evaluate(() => document.documentElement.dataset.themeMode = 'dark');
-    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(233, 193, 92)');
+    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(255, 207, 84)');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
       for (const callback of window.__handlers['plugin.resumed']) callback();

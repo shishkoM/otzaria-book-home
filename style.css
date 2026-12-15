@@ -2382,8 +2382,8 @@ html[dir="ltr"] .content-search-scope {
 
 /* The same official icon shapes as Tools, recolored only. Dark/light gold
    tones maintain readable contrast against the existing tile surfaces. */
-.plugin-shortcut-icon { --plugin-icon-gold: #895609; }
-html[data-theme-mode="dark"] .plugin-shortcut-icon { --plugin-icon-gold: #e9c15c; }
+.plugin-shortcut-icon { --plugin-icon-gold: #ba8b06; }
+html[data-theme-mode="dark"] .plugin-shortcut-icon { --plugin-icon-gold: #ffcf54; }
 @font-face {
   font-family: HomeFluentRegular;
   src: url("assets/tool-icons/regular.woff") format("woff");
