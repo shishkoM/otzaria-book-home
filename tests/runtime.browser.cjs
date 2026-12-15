@@ -267,9 +267,20 @@ const fs = require('node:fs');
       nodes => nodes.map(node => node.getBBox().width));
     assert.equal(cardFrames.length, 6);
     assert.ok(cardFrames.every(width => width === 32), 'all cards and the add button use the same outline');
-    const addGlyph = await icons.locator('#show-hidden-plugins .plugin-native-glyph').evaluate(node =>
-      getComputedStyle(node, '::before').content.slice(1, -1).codePointAt(0));
-    assert.equal(addGlyph, 0xf137, 'Fluent apps_add_in_24_regular');
+    const puzzle = icons.locator('#show-hidden-plugins svg.shortcut-plus');
+    const [piece, plus] = await puzzle.locator('path').evaluateAll(paths => paths.map(path => {
+      const { x, y, width, height } = path.getBBox();
+      return { x, y, width, height };
+    }));
+    assert.ok(piece.width >= 30 && piece.height >= 30, 'puzzle outline fills the icon');
+    assert.ok(plus.width >= 10 && plus.height === plus.width, 'the plus is readable');
+    assert.equal(plus.x + plus.width / 2, 20);
+    assert.equal(plus.y + plus.height / 2, 20);
+    await puzzle.click();
+    assert.equal(await icons.locator('#hiddenPluginsDialog').isVisible(), true);
+    assert.equal(await icons.locator('#add-card-menu').isVisible(), false);
+    await icons.locator('#hiddenPluginsCancelButton').click();
+    await assertPlusOwnership(true);
     for (const mode of ['light', 'dark']) {
       await icons.evaluate(mode => document.documentElement.dataset.themeMode = mode, mode);
       const colors = await icons.locator('.card-shortcut-icon, .shortcut-plus').evaluateAll(

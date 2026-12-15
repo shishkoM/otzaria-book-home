@@ -367,9 +367,6 @@ html[data-theme-mode="dark"] { --shortcut-ink: #d4ab8a; }
 
 .card-shortcut-icon--pair .card-initials { font-size: 0.8125rem; }
 
-/* apps_add_in_24_regular from the same bundled Fluent font as the shortcuts. */
-.plugin-add-button .plugin-native-glyph::before { content: "\f137"; }
-
 .card-more {
   position: absolute;
   z-index: 2;
