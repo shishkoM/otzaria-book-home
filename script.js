@@ -41,6 +41,7 @@
   const closedHistoryLoadMoreButton = document.getElementById('closed-history-load-more');
   const refreshClosedHistoryButton = document.getElementById('refresh-closed-history');
   const cardShortcuts = document.getElementById('card-shortcuts');
+  const cardShortcutIconTemplate = document.getElementById('cardShortcutIconTemplate');
   const cardsStatus = document.getElementById('cards-status');
   const addCardButton = document.getElementById('add-card');
   const addCardWrap = document.getElementById('add-card-wrap');
@@ -3376,23 +3377,28 @@
     return `${firstLetter}${words[0]?.[1] || ''}`;
   }
 
+  function createCardIcon(name) {
+    const icon = cardShortcutIconTemplate.content.firstElementChild.cloneNode(true);
+    const initials = cardInitial(name);
+    icon.querySelector('.card-initials').textContent = initials;
+    if (Array.from(initials).length > 1) icon.classList.add('card-shortcut-icon--pair');
+    return icon;
+  }
+
   function createCardShortcut(card) {
     const wrapper = document.createElement('div');
     const button = document.createElement('button');
     const more = document.createElement('button');
-    const circle = document.createElement('span');
     const name = document.createElement('span');
     wrapper.className = 'card-shortcut-wrap';
     button.type = 'button';
     button.className = 'card-shortcut';
     button.title = `${card.name} · לחיצה כפולה לעריכה`;
     button.setAttribute('aria-label', `פתח את הכרטיס ${card.name}`);
-    circle.className = 'card-circle';
-    circle.textContent = cardInitial(card.name);
     name.className = 'card-shortcut-name';
     name.setAttribute('data-i18n-skip', 'true');
     name.textContent = card.name;
-    button.append(circle, name);
+    button.append(createCardIcon(card.name), name);
     more.type = 'button';
     more.className = 'card-more';
     more.textContent = '⋮';
@@ -3472,7 +3478,6 @@
     for (const card of hidden) {
       const item = document.createElement('label');
       const checkbox = document.createElement('input');
-      const circle = document.createElement('span');
       const name = document.createElement('span');
 
       item.className = 'hidden-card-choice';
@@ -3481,15 +3486,12 @@
       checkbox.dataset.cardId = String(card.id);
       checkbox.setAttribute('aria-label', `בחר את הכרטיס ${card.name}`);
 
-      circle.className = 'hidden-card-choice-circle';
-      circle.textContent = cardInitial(card.name);
-
       name.className = 'hidden-card-choice-name';
       name.setAttribute('data-i18n-skip', 'true');
       name.textContent = card.name;
 
       checkbox.addEventListener('change', updateHiddenCardsShowButton);
-      item.append(checkbox, circle, name);
+      item.append(checkbox, createCardIcon(card.name), name);
       hiddenCardsGrid.append(item);
     }
 
@@ -6550,13 +6552,9 @@
 
       offered.forEach((card, index) => {
         const item = document.createElement('label');
-        const circle = document.createElement('span');
         const name = document.createElement('span');
 
         item.className = 'hidden-card-choice';
-
-        circle.className = 'hidden-card-choice-circle';
-        circle.textContent = cardInitial(card.name);
 
         name.className = 'hidden-card-choice-name';
         name.setAttribute('data-i18n-skip', 'true');
@@ -6573,12 +6571,12 @@
             studyLinksImportAccept.disabled =
               !studyLinksImportGrid.querySelector('input[type="checkbox"]:checked');
           });
-          item.append(checkbox, circle, name);
+          item.append(checkbox);
         } else {
           item.classList.add('study-links-single-card');
-          item.append(circle, name);
         }
 
+        item.append(createCardIcon(card.name), name);
         studyLinksImportGrid.append(item);
       });
 
@@ -8645,13 +8643,31 @@
     });
   }
 
+  function positionAddCardMenu() {
+    // The last shortcut can land at either edge of a wrapped row.
+    const anchor = addCardButton.getBoundingClientRect();
+    const bounds = cardShortcuts.getBoundingClientRect();
+    const center = anchor.left + anchor.width / 2;
+    const left = Math.max(bounds.left, Math.min(center - addCardMenu.offsetWidth / 2,
+      bounds.right - addCardMenu.offsetWidth));
+    addCardMenu.style.left = `${left - anchor.left}px`;
+    const above = anchor.top - addCardButton.closest('.app-content').getBoundingClientRect().top;
+    const below = window.innerHeight - anchor.bottom;
+    addCardMenu.classList.toggle('opens-above', below < addCardMenu.offsetHeight + 8 && above > below);
+  }
+
   addCardButton.addEventListener('click', (event) => {
     const willOpen = addCardMenu.classList.contains('hidden');
     addCardMenu.classList.toggle('hidden', !willOpen);
     addCardButton.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) positionAddCardMenu();
     // Keyboard activation of the + button must enter the menu immediately.
     // Pointer activation keeps focus on the trigger, as users expect.
     if (willOpen && event.detail === 0) focusFirstAddCardMenuItem();
+  });
+
+  window.addEventListener('resize', () => {
+    if (!addCardMenu.classList.contains('hidden')) positionAddCardMenu();
   });
 
   addCardMenu.addEventListener('keydown', (event) => {

@@ -237,6 +237,62 @@ const fs = require('node:fs');
     await icons.waitForFunction(() => document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')?.dataset.iconName === 'home_24_filled');
     assert.equal(await beforeChange.evaluate(node => node === document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')), true);
     assert.equal(await icons.evaluate(() => window.__calls.filter(call => call.method === 'network.fetchStream' || call.args?.key?.startsWith('home_page_plugin_icon_')).length), 0);
+
+    // Match the two rows after reload, including initials that share a first letter.
+    await icons.evaluate(() => {
+      localStorage.setItem('home_page_cards_v1', JSON.stringify(
+        ['דף יומי', 'דיני שבת', 'הלכה', 'כרטיסעםשםארוךמאודשאינומכילרווחים', 'פרשת השבוע']
+          .map((name, index) => ({ id: String(index + 1), name, books: [] }))
+      ));
+      localStorage.setItem('home_page_hidden_plugins_v1', JSON.stringify(['id:plugin-0']));
+    });
+    await icons.reload();
+    await icons.evaluate(() => {
+      window.__installed.splice(6);
+      for (const callback of window.__handlers['plugin.boot']) callback({ permissions: [], app: { language: 'he', version: '0.9.98.3' } });
+    });
+    await icons.waitForSelector('.card-shortcut-icon svg');
+    await icons.waitForSelector('#show-hidden-plugins');
+    await assertPlusOwnership(true);
+    const initials = icons.locator('#card-shortcuts .card-initials');
+    assert.deepEqual(await initials.allTextContents(), ['די', 'דש', 'ה', 'כ', 'פ']);
+    assert.equal(await icons.locator('#add-card .shortcut-add-label').innerText(), 'הוסף כרטיס');
+    for (const mode of ['light', 'dark']) {
+      await icons.evaluate(mode => document.documentElement.dataset.themeMode = mode, mode);
+      const colors = await icons.locator('.card-shortcut-icon, .shortcut-plus').evaluateAll(
+        nodes => nodes.map(node => getComputedStyle(node).color));
+      assert.deepEqual([...new Set(colors)], [mode === 'dark' ? 'rgb(255, 207, 84)' : 'rgb(186, 139, 6)']);
+    }
+    const metrics = await icons.evaluate(() => ['.card-shortcut', '.plugin-shortcut-wrap:not(.hidden) button', '#add-card', '#show-hidden-plugins']
+      .map(selector => {
+        const button = document.querySelector(selector);
+        const rect = button.getBoundingClientRect();
+        return [rect.width, button.lastElementChild.getBoundingClientRect().top - rect.top];
+      }));
+    for (const metric of metrics) assert.deepEqual(metric, metrics[0], 'equal shortcut widths and label offsets');
+
+    await icons.locator('.card-shortcut').first().press('Alt+Enter');
+    await icons.getByRole('menuitem', { name: 'הסתרה מדף הבית' }).click();
+    await assertPlusOwnership(true);
+    await icons.locator('#add-card').press('Enter');
+    await icons.locator('#show-hidden-card-menu-item').click();
+    assert.equal(await icons.locator('#hiddenCardsGrid .card-initials').textContent(), 'די');
+    await icons.locator('#hiddenCardsGrid input').check();
+    await icons.locator('#hiddenCardsShowButton').click();
+    await icons.waitForFunction(() => !document.querySelector('#hiddenCardsDialog').open);
+    assert.equal(await initials.count(), 5);
+    await assertPlusOwnership(true);
+
+    await icons.setViewportSize({ width: 336, height: 800 });
+    for (const lang of ['he', 'en']) {
+      await icons.evaluate(lang => window.HomeI18n.setLanguage(lang), lang);
+      await icons.locator('#add-card').press('Enter');
+      const menu = await icons.locator('#add-card-menu').boundingBox();
+      assert.ok(menu && menu.x >= 0 && menu.x + menu.width <= 336, 'wrapped menu fits ' + lang);
+      assert.equal(await icons.locator('[data-card-action="empty"]:focus').count(), 1);
+      await icons.keyboard.press('Escape');
+      assert.equal(await icons.locator('#add-card:focus').count(), 1);
+    }
     await icons.close();
     assert.deepEqual(errors, []);
     console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; offline gold tool icons, exact namespace precedence and no Store image work; hidden plugin persistence, local icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
