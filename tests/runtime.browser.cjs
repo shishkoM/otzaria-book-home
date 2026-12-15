@@ -267,16 +267,16 @@ const fs = require('node:fs');
       nodes => nodes.map(node => node.getBBox().width));
     assert.equal(cardFrames.length, 6);
     assert.ok(cardFrames.every(width => width === 32), 'all cards and the add button use the same outline');
-    const puzzle = icons.locator('#show-hidden-plugins svg.shortcut-plus');
-    const [piece, plus] = await puzzle.locator('path').evaluateAll(paths => paths.map(path => {
-      const { x, y, width, height } = path.getBBox();
-      return { x, y, width, height };
+    const pluginAdd = icons.locator('#show-hidden-plugins svg.shortcut-plus');
+    const pluginShapes = await pluginAdd.evaluate(svg => Array.from(svg.children, shape => {
+      const { x, y, width, height } = shape.getBBox();
+      return { tag: shape.localName, x, y, width, height };
     }));
-    assert.ok(piece.width >= 30 && piece.height >= 30, 'puzzle outline fills the icon');
-    assert.ok(plus.width >= 10 && plus.height === plus.width, 'the plus is readable');
-    assert.equal(plus.x + plus.width / 2, 20);
-    assert.equal(plus.y + plus.height / 2, 20);
-    await puzzle.click();
+    assert.deepEqual(pluginShapes, [
+      { tag: 'rect', x: 4, y: 7.5, width: 32, height: 25 },
+      { tag: 'path', x: 13.5, y: 13.5, width: 13, height: 13 }
+    ], 'one card with a centered plus and no back card');
+    await pluginAdd.click();
     assert.equal(await icons.locator('#hiddenPluginsDialog').isVisible(), true);
     assert.equal(await icons.locator('#add-card-menu').isVisible(), false);
     await icons.locator('#hiddenPluginsCancelButton').click();
