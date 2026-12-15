@@ -6258,8 +6258,35 @@
       ? { kind: 'fluent', name, variant, codepoint } : null;
   }
 
+  let iconCatalogRequested = false;
+
+  function scheduleToolIconCatalog() {
+    if (iconCatalogRequested || window.BOOK_HOME_TOOL_ICONS) return;
+    iconCatalogRequested = true;
+    const load = () => {
+      const script = document.createElement('script');
+      script.src = 'assets/tool-icons/catalog.js';
+      script.onload = () => {
+        if (!window.BOOK_HOME_TOOL_ICONS) return;
+        // Read the current DOM: shortcuts may have changed during loading.
+        for (const node of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
+          const name = node.dataset.reportedIconName;
+          if (name) renderInstalledPluginToolIcon(node, { toolTabIconName: name });
+        }
+      };
+      script.onerror = () => {
+        iconCatalogRequested = false;
+        script.remove();
+      };
+      document.head.append(script);
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(load, { timeout: 400 });
+    else setTimeout(load, 0);
+  }
+
   function renderInstalledPluginToolIcon(container, installedPlugin) {
     const reported = typeof installedPlugin?.toolTabIconName === 'string' ? installedPlugin.toolTabIconName : '';
+    if (reported) scheduleToolIconCatalog();
     const icon = resolveInstalledToolIcon(reported);
     const glyph = document.createElement('span');
     glyph.setAttribute('aria-hidden', 'true');

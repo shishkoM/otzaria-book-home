@@ -43,8 +43,17 @@ jobs:
           cmp book-home-0.1.5.otzplugin /tmp/book-home-first.otzplugin
       - name: Record package checksum
         run: sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
+      - name: Measure packaged icons
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_STEP_SUMMARY"
+          import zipfile, os
+          path = 'book-home-0.1.5.otzplugin'
+          with zipfile.ZipFile(path) as z:
+              icons = [i for i in z.infolist() if i.filename.startswith('assets/tool-icons/')]
+              print('Plugin bytes:', os.path.getsize(path))
+              print('Compressed tool icon payload bytes:', sum(i.compress_size for i in icons))
+          PYTHON
       - name: Upload installable plugin
-        if: github.ref != 'refs/heads/gold-tool-icons'
         uses: actions/upload-artifact@v4
         with:
           name: book-home-0.1.5

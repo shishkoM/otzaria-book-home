@@ -140,6 +140,8 @@ const fs = require('node:fs');
     await icons.locator('#cancelButton').click();
     await icons.waitForFunction(() => !document.querySelector('#groupDialog').open);
     await assertPlusOwnership(false);
+    await icons.waitForSelector('.plugin-shortcut-icon[data-icon-source="fluent"]');
+    assert.equal(await icons.locator('script[src="assets/tool-icons/catalog.js"]').count(), 1);
     await icons.evaluate(() => document.fonts.ready);
     const iconData = await icons.locator('.plugin-shortcut-icon').evaluateAll(nodes => nodes.slice(0, 6).map(node => ({
       source: node.dataset.iconSource, name: node.dataset.iconName,
