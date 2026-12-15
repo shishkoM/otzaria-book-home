@@ -30,9 +30,9 @@ function fixture(tabs, options={}) {
   }
   return {ctx,calls};
 }
-test('manifest opts into multiple tabs without raising the minimum host version',()=>{
+test('manifest declares the minimum app version enforced for multiple instances',()=>{
   assert.equal(manifest.version,'0.1.5');
-  assert.equal(manifest.minAppVersion,'0.9.98');
+  assert.equal(manifest.minAppVersion,'0.9.99');
   assert.equal(manifest.contributes.toolTab.allowMultipleInstances,true);
 });
 test('initial plus is already a new home; later requests open a new instance each time',async()=>{

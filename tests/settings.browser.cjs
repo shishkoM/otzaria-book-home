@@ -55,7 +55,7 @@ const root = path.resolve(__dirname, '..');
         }
       };
       window.addEventListener('DOMContentLoaded', () => window.events['plugin.boot']({
-        app:{language:'he',version:location.search.includes('older')?'0.9.98.2':'0.9.98.3'},
+        app:{language:'he',version:location.search.includes('older')?'0.9.98.3':'0.9.99'},
         permissions:['network.access'],connectivity:{isOfflineMode:false, isOnline:true}
       }));
     });
@@ -115,8 +115,16 @@ const root = path.resolve(__dirname, '..');
       window.events['settings.changed']({key:'key-offline-mode',newValue:true});
     });
     assert.equal(await a.locator('#plugin-shortcuts img').count(),0);
+    await a.evaluate(()=>{
+      window.offlineMode=false;
+      window.events['settings.changed']({key:'key-offline-mode',newValue:false});
+    });
+    await a.waitForFunction(()=>document.querySelectorAll('[data-icon-source=store]').length===2);
+    await a.evaluate(()=>window.events['plugin.permissions_changed']({permissions:[]}));
+    assert.equal(await a.locator('#plugin-shortcuts img').count(),0);
     await a.click('#home-settings');
     await toggle('storeIcons',false);
+    assert.equal(await a.locator('input[name=storeIcons]').isDisabled(),true);
     await toggle('closeHome',true);
     await toggle('newHome',true);
     await a.evaluate(()=>window.failWrite=true);

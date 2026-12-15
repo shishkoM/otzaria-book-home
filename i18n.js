@@ -8,7 +8,7 @@
     'כרטיסיות':'Tabs',
     'פתח דף בית חדש בכל לחיצה על הפלוס':'Open a new home tab with each click on +',
     'בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.':'When off, the Otzaria + button returns to the existing home tab.',
-    'פתיחת כמה דפי בית זמינה מאוצריא 0.9.98.3.':'Multiple home tabs require Otzaria 0.9.98.3 or later.',
+    'פתיחת כמה דפי בית זמינה מאוצריא 0.9.99.':'Multiple home tabs require Otzaria 0.9.99 or later.',
     'סגור את דף הבית לאחר פתיחת תוכן':'Close the home tab after opening content',
     'רק הכרטיסייה שממנה נפתח ספר, כרטיס או תוסף תיסגר.':'Only the tab that opened the book, card or plugin will close.',
     'חיפוש':'Search',

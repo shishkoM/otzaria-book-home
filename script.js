@@ -2896,7 +2896,7 @@
     }
     document.getElementById('home-new-hint').textContent = t(supportsNewHome
       ? 'בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.'
-      : 'פתיחת כמה דפי בית זמינה מאוצריא 0.9.98.3.');
+      : 'פתיחת כמה דפי בית זמינה מאוצריא 0.9.99.');
     document.getElementById('home-store-hint').textContent = t(network
       ? 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.'
       : 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.');
@@ -2904,7 +2904,6 @@
 
   function applyHomeSettings(value) {
     const previous = homeSettings;
-    const initial = !homeSettingsReady;
     homeSettings = value;
     homeSettingsReady = true;
     newHomeButton.classList.toggle('hidden', !supportsNewHome || !value.newHome);
@@ -2916,7 +2915,7 @@
       applyHiddenPluginVisibility();
     }
     syncHomeSettingsControls();
-    if (!initial && previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
+    if (previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
   }
 
   async function readHomeSettings() {
@@ -6998,6 +6997,7 @@
   const STORE_ORIGIN = 'https://otzaria.org';
   let hostOffline = false;
   let hostConnectivityKnown = false;
+  let storeConnectivityPending = false;
   let connectivityGeneration = 0;
   let storeCatalog = null;
   let storeRequest = null;
@@ -7012,21 +7012,25 @@
   // Ignore delayed connectivity replies after the mode or permissions change.
   async function refreshStoreConnectivity() {
     const generation = ++connectivityGeneration;
+    storeConnectivityPending = false;
     if (!homeSettings.storeIcons || !grantedPermissions.has('network.access') || navigator.onLine === false) {
       hostConnectivityKnown = false;
       return syncStoreIcons();
     }
     if (!runtimeBackgroundActive()) return;
     hostConnectivityKnown = false;
+    storeConnectivityPending = true;
     try {
       const info = unwrapHostResponse(await window.Otzaria.call('app.getConnectivity', {}));
       if (generation !== connectivityGeneration) return;
-      hostOffline = info?.isOfflineMode === true || info?.isOnline === false || info?.hasNetwork === false;
+      hostOffline = info?.isOfflineMode === true || info?.isOnline === false ||
+        (info?.isOnline !== true && info?.hasNetwork !== true);
     } catch {
       if (generation !== connectivityGeneration) return;
       hostOffline = true;
     }
     hostConnectivityKnown = true;
+    storeConnectivityPending = false;
     return syncStoreIcons();
   }
 
@@ -9610,6 +9614,7 @@
     closedHistoryRefreshPending = null;
     pluginInstalledSyncPending = false;
     ++connectivityGeneration;
+    storeConnectivityPending = false;
     hostConnectivityKnown = false;
     stopStoreRequests();
     stopClosedBooksMonitor();
@@ -9747,9 +9752,7 @@
     runtimePaused = false;
     window.HomeDiagnostics?.attachSdk?.();
     contentSearchHostVersion = String(payload?.app?.version || '');
-    supportsNewHome = comparePluginVersions(contentSearchHostVersion, '0.9.98.3') >= 0 ||
-      (/^0\.9\.98(?:\+|$)/.test(contentSearchHostVersion) &&
-       Number(payload?.app?.buildNumber || contentSearchHostVersion.split('+')[1]) >= 809);
+    supportsNewHome = !contentSearchHostVersion || comparePluginVersions(contentSearchHostVersion, '0.9.99') >= 0;
     hostOffline = payload?.connectivity?.isOfflineMode === true || payload?.connectivity?.isOnline === false;
     const settingsReady = refreshHomeSettings();
     focusBookSearchOnActivation({ force: true });
@@ -9767,7 +9770,7 @@
     void ensureReferenceFinderSettings();
     void Promise.all([settingsReady, syncGrantedPermissions(payload?.permissions)]).then(() => {
       syncHomeSettingsControls();
-      if (homeSettings.storeIcons) void refreshStoreConnectivity();
+      if (homeSettings.storeIcons && !hostConnectivityKnown && !storeConnectivityPending) void refreshStoreConnectivity();
       initializeInstalledPluginShortcutsOnce();
     });
     void Promise.resolve().then(() => window.Otzaria.call('plugin.setNewTabPage', { enabled: true })).catch((error) => {
@@ -9933,6 +9936,7 @@
     if (payload?.key === 'key-offline-mode') {
       if (payload.newValue === true) {
         ++connectivityGeneration;
+        storeConnectivityPending = false;
         hostOffline = true;
         hostConnectivityKnown = true;
         void syncStoreIcons();
