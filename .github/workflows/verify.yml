@@ -138,7 +138,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps --only-shell chromium
+      - name: Install Chromium Headless Shell and check runner libraries
+        run: |
+          npx playwright install --only-shell chromium
+          if ! node -e "require('playwright').chromium.launch().then(b => b.close()).catch(e => {console.error(e);process.exitCode=1})"; then
+            npx playwright install --with-deps --only-shell chromium
+          fi
       - run: npm run package
       - run: npm run test:browser -- --package book-home-0.1.5.otzplugin --stress
         env:
