@@ -93,8 +93,9 @@ module.exports = async function verifyCards(browser, address) {
               return null;
             case 'storage.set':
               if (p.key.startsWith(key+':writer:')) return window.claimWrite(p.key);
+              if (p.key===key && options.droppedWrite) return true;
               return p.key===key ? !options.failWrite && window.primarySet(p.value) : true;
-            case 'storage.list': return window.listWrites();
+            case 'storage.list': return options.incompleteList ? [] : window.listWrites();
             case 'storage.remove': return window.releaseWrite(p.key);
             case 'plugin.setNewTabPage': return true;
             case 'app.getGrantedPermissions': return permissions;
@@ -364,6 +365,21 @@ module.exports = async function verifyCards(browser, address) {
       race=null;
       await finish();
     }
+    // A misleading success reply or an incomplete list of claims must not
+    // close the editor, report success or update the local mirror.
+    for (const flag of ['droppedWrite','incompleteList']) {
+      primary=base();
+      const draft=await view({[flag]:true});
+      await draft.locator('.card-shortcut').dblclick();
+      await draft.fill('#groupName','Unsaved');
+      await draft.click('#saveGroupButton');
+      await draft.waitForSelector('#card-copy-draft');
+      assert.equal(await draft.inputValue('#groupName'),'Unsaved');
+      assert.equal(primary.cards[0].name,'A');
+      assert.equal(await draft.evaluate(k=>localStorage.getItem(k),key),null);
+      await finish();
+    }
+
     // An edit cannot overwrite another view's deletion, even if the card
     // existed in the original revision of both editors.
     primary=base();

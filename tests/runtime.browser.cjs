@@ -93,6 +93,7 @@ const fs = require('node:fs');
       const installed = Array.from({ length: 30 }, (_, index) => ({ pluginId: `plugin-${index}`, name: `Plugin ${index}`, toolTabIconName: iconNames[index % iconNames.length], enabled: true, showInTools: true }));
       const catalog = installed.map((plugin, index) => ({ ...plugin, image: index < 20 ? `/image-${index}.webp` : null }));
       window.__installed = installed;
+      const storage = new Map();
       window.Image = class {
         set src(value) {
           if (!value) { window.__aborts++; return; }
@@ -122,21 +123,23 @@ const fs = require('node:fs');
           }
           if (method === 'plugin.listInstalled') return Promise.resolve({ success: true, data: installed });
           if (method === 'storage.get') {
-            if (args.key === 'home_page_cards_v1') return Promise.resolve({ success: true, data: window.primaryCards || null });
+            if (args.key === 'home_page_cards_v1') return Promise.resolve({ success: true, data: storage.get(args.key) || null });
             if (args.key === 'home_page_plugin_icon_catalog_v1') return Promise.resolve({ success: true, data: catalog });
             if (args.key === 'home_page_plugin_icon_last_full_refresh_v1') return Promise.resolve({ success: true, data: Date.now() });
             if (args.key === 'home_page_preferences_v1') return Promise.resolve({ success: true, data: {showAll:false} });
             if (args.key === 'home_page_hidden_plugins_v1') return Promise.resolve({ success: true, data: JSON.parse(localStorage.getItem(args.key) || 'null') });
             return Promise.resolve({ success: true, data: null });
           }
-          if (method === 'storage.set' && args.key === 'home_page_cards_v1') {
-            window.primaryCards = structuredClone(args.value);
-            return Promise.resolve({ success: true, data: true });
-          }
+          if (method === 'storage.list') return Promise.resolve({ success:true, data:[...storage.keys()] });
+          if (method === 'storage.remove') return Promise.resolve({ success:true, data:storage.delete(args.key) });
           if (method === 'storage.set' && args.key === 'home_page_hidden_plugins_v1') {
             if (window.__failHiddenSave) return Promise.resolve({ success: false, error: { message: 'test failure' } });
             localStorage.setItem(args.key, JSON.stringify(args.value));
             return Promise.resolve({ success: true, data: true });
+          }
+          if (method === 'storage.set') {
+            storage.set(args.key, structuredClone(args.value));
+            return Promise.resolve({ success:true, data:true });
           }
           if (method === 'app.getGrantedPermissions') return Promise.resolve({ success: true, data: { permissions: ['network.access'] } });
           if (method === 'reader.getCurrentState') return Promise.resolve({ success: true, data: { openTabs: [] } });
@@ -371,12 +374,16 @@ const fs = require('node:fs');
     await icons.getByRole('menuitem', { name: 'הסתרה מדף הבית' }).click();
     await assertPlusOwnership(true);
     await icons.locator('#add-card').press('Enter');
+    const storedVisibility = () => icons.evaluate(async () =>
+      (await window.Otzaria.call('storage.get',{key:'home_page_cards_v1'})).data.cards[0].hiddenFromHome);
+    assert.equal(await storedVisibility(),true);
     await icons.locator('#show-hidden-card-menu-item').click();
     assert.equal(await icons.locator('#hiddenCardsGrid .card-initials').textContent(), 'די');
     await icons.locator('#hiddenCardsGrid input').check();
     await icons.locator('#hiddenCardsShowButton').click();
     await icons.waitForFunction(() => !document.querySelector('#hiddenCardsDialog').open);
     assert.equal(await initials.count(), 5);
+    assert.equal(await storedVisibility(),false);
     await assertPlusOwnership(true);
 
     await icons.setViewportSize({ width: 336, height: 800 });

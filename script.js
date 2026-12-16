@@ -4545,7 +4545,12 @@
       local = readCardCopy(raw, 'local');
     } catch { local = { problem: 'failed' }; }
     const selected = !sdk.state || local.updatedAt > sdk.updatedAt ? local : sdk;
-    const disagree = sdk.state && local.state && sdk.key !== local.key && local.updatedAt >= sdk.updatedAt;
+    // An older local mirror is expected for an isolated tab. A primary
+    // that vanishes or goes backwards after a successful read is ambiguous.
+    const missing = cardBaseline?.sdkKey ? !sdk.key : cardBaseline?.localKey && !local.key && !sdk.key;
+    const backwards = sdk.state && cardBaseline?.sdkKey && sdk.updatedAt < cardBaseline.updatedAt;
+    const disagree = missing || backwards ||
+      (sdk.state && local.state && sdk.key !== local.key && local.updatedAt >= sdk.updatedAt);
     const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code) ||
       (disagree ? 'conflict' : null);
     return {
@@ -4576,7 +4581,8 @@
   }
 
   function applyCardCopies(result) {
-    cardBaseline = result;
+    // A temporary failure must not erase the last known primary revision.
+    if (!result.problem || !cardBaseline) cardBaseline = result;
     loadedCardsLocalSnapshot = result.raw;
     cardsFutureStorageBlocked = result.problem === 'future';
     cardsDataQuarantined = !!result.problem;
@@ -7872,11 +7878,9 @@
     const revision = cardsSaveRevision;
     const previous = cardBaseline;
     const latest = await readCardCopies();
-    if (!previous || latest.problem || previous.problem || activeCardsSave || pendingCardsSave ||
-        revision !== cardsSaveRevision || (previous.sdkKey && !latest.sdkKey) ||
-        (!previous.sdkKey && previous.localKey && !latest.localKey && !latest.sdkKey) ||
-        (latest.localKey !== previous.localKey && latest.localKey !== latest.sdkKey) ||
-        (previous.updatedAt && latest.updatedAt < previous.updatedAt)) {
+    if (!previous || latest.problem || previous.problem || cardsDataQuarantined || activeCardsSave || pendingCardsSave ||
+        revision !== cardsSaveRevision ||
+        (latest.localKey !== previous.localKey && latest.localKey !== latest.sdkKey)) {
       managerMessage.textContent = t('לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.');
       return;
     }
@@ -10920,7 +10924,7 @@
       if (!available() || !cardBaseline) return;
       const result = await readCardCopies();
       if (!available() || ticket !== cardMenuTicket) return;
-      if (result.problem !== cardBaseline.problem || result.sdkKey !== cardBaseline.sdkKey ||
+      if (cardsDataQuarantined !== !!result.problem || result.problem !== cardBaseline.problem || result.sdkKey !== cardBaseline.sdkKey ||
           result.localKey !== cardBaseline.localKey) {
         applyCardCopies(result);
         if (!addCardMenu.classList.contains('hidden')) positionAddCardMenu();

@@ -45,8 +45,12 @@ async function checkIconApi(request = fetch, evidence = {}) {
       const spec = await read(await revision + '/docs/plugin-sdk/spec.json');
       const methods = [...spec.apiMethods, ...spec.undocumentedApiMethods];
       if (!methods.includes('plugin.listInstalled')) throw new Error('Unexpected SDK format');
-      return methods.some(name => /icon|glyph|^(?:plugin|ui|app)\..*(?:image|asset|svg)/i.test(name))
-        ? 'Icon-related SDK method found on dev' : null;
+      const iconMethods = methods.filter(name => /icon|glyph|^(?:plugin|ui|app)\..*(?:image|asset|svg)/i.test(name));
+      evidence.iconMethods = iconMethods;
+      evidence.resolverAvailable = methods.includes('icons.resolve') &&
+        spec.methodPermissions?.['icons.resolve'] === 'app.info.read' &&
+        spec.baselinePermissions?.includes('app.info.read') === true;
+      return iconMethods.length ? 'Icon-related SDK methods on dev: ' + iconMethods.join(', ') : null;
     },
     async installed() {
       const bridge = await read(await revision + '/lib/plugins/bridge/plugin_bridge_adapter.dart', false);
@@ -67,6 +71,10 @@ async function checkIconApi(request = fetch, evidence = {}) {
   const unavailable = results.flatMap((r, i) => r.status === 'rejected' ? [entries[i][0]] : []);
   evidence.failures = Object.fromEntries(results.flatMap((r,i) => r.status === 'rejected'
     ? [[entries[i][0], String(r.reason?.message || 'unavailable')]] : []));
+  // #7434 and its name-to-PNG method are now the expected SDK contract.
+  // Still surface new methods, field changes and missing baseline access.
+  evidence.expectedResolver = evidence.merged7434 === true && evidence.resolverAvailable === true &&
+    evidence.iconMethods.length === 1 && found.length === 2 && !unavailable.length;
   return { found, unavailable };
 }
 
@@ -78,12 +86,13 @@ if (require.main === module) {
       fs.writeFileSync(process.env.ICON_REPORT, JSON.stringify({ ...evidence, found, unavailable }, null, 2) + '\n');
     }
     const lines = [];
-    if (found.length) lines.push(...found, 'Review the merged API and update the icon renderer before distribution.');
+    if (evidence.expectedResolver) lines.push('Confirmed #7434: icons.resolve with baseline access and toolTabIconName.');
+    else if (found.length) lines.push(...found, 'Review changes to the upstream icon contract before distribution.');
     if (unavailable.length) lines.push('Incomplete upstream check: ' + unavailable.join(', ') + '. Verify manually.');
     if (!lines.length) lines.push('No merge of #7434 or equivalent icon API detected on dev.');
     const message = lines.join(' ') + ' Revision: ' + (evidence.sha || 'unavailable') +
       ' | #7433: ' + (evidence.issue7433 || 'unavailable') + ' | #7434 merged: ' + (evidence.merged7434 ?? 'unknown');
-    console.log((process.env.GITHUB_ACTIONS && (found.length || unavailable.length) ? '::warning::' : '') + message);
+    console.log((process.env.GITHUB_ACTIONS && !evidence.expectedResolver && (found.length || unavailable.length) ? '::warning::' : '') + message);
     if (process.env.GITHUB_STEP_SUMMARY) {
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
         '### Otzaria icon API · [PR #7434](https://github.com/Otzaria/otzaria/pull/7434)\n\n' + message + '\n');
