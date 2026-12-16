@@ -495,7 +495,12 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await visibleIcon(),blue);
     // Turning off Store mode still takes precedence over a warm cache.
     await a.goto(cacheHome.replace('no-icons&','')+'&offline');
-    await a.waitForSelector('[data-icon-source=otzaria]');
+    await a.waitForSelector('#plugin-shortcuts [data-plugin-key="id:two"] [data-icon-source=otzaria]');
+    assert.equal(await a.locator('#plugin-shortcuts [data-icon-source=otzaria]:visible').count(),2);
+    assert.equal(await firstIcon.getAttribute('data-icon-source'),'otzaria');
+    assert.equal(await firstIcon.isVisible(),false);
+    await a.click('#show-hidden-plugins');
+    await a.waitForSelector('#hiddenPluginsGrid .hidden-plugin-preview[data-icon-source=otzaria] .plugin-native-icon');
     assert.equal(await a.locator('#plugin-shortcuts [data-icon-source=store]').count(),0);
     assert.equal(await count('network.fetchFile'),0);
     console.log('Store cache passed: restart, offline, hidden, slow/failed catalog, changed/unchanged versions, invalid PNG and native mode.');
