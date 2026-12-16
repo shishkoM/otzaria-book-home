@@ -235,12 +235,15 @@
               </div>
               <div class="search-response">
                 <div id="content-search-status" class="status" role="status" aria-live="polite"></div>
+                <button id="content-scan-more" type="button" class="search-action hidden">המשך סריקה</button>
                 <button id="content-stop" type="button" class="search-action hidden">עצור חיפוש</button>
               </div>
               <div id="content-result-tools" class="search-tool-row hidden">
                 <button id="content-return" type="button" class="search-action hidden">חזרה לכל התוצאות</button>
                 <span id="content-focused-book" data-i18n-skip></span>
                 <button id="content-breakdown" type="button" class="search-action">תוצאות לפי ספר</button>
+                <button id="content-collect" type="button" class="search-action" aria-pressed="false">איסוף מקורות</button>
+                <button id="content-collect-add" type="button" class="search-action hidden">הוסף לכרטיס</button>
                 <button id="content-copy-page" type="button" class="search-action">העתק עמוד</button>
                 <span id="content-action-feedback" role="status"></span>
               </div>
@@ -283,6 +286,12 @@
             <button id="import-study-links" class="import-study-links hidden" type="button">ייבא כרטיסים מתוסף שערי תורה</button>
           </div>
           <div id="cards-status" class="cards-status" role="status" aria-live="polite"></div>
+          <div id="card-read-warning" role="alert" class="card-notice hidden"><span></span>
+            <button id="retry-cards" type="button">נסה שוב</button>
+          </div>
+          <div id="undo-card" role="status" class="card-notice hidden">
+            <span data-i18n-skip></span><button id="undo-card-delete" type="button">ביטול מחיקה</button>
+          </div>
           <div id="card-shortcuts" class="card-shortcuts" aria-label="כרטיסים שמורים">
             <div id="add-card-wrap" class="add-card-wrap">
               <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" title="הוסף כרטיס" aria-haspopup="menu" aria-controls="add-card-menu" aria-expanded="false">
@@ -295,6 +304,8 @@
                 <button type="button" role="menuitem" data-card-action="empty">יצירת כרטיס חדש</button>
                 <button type="button" role="menuitem" data-card-action="open-books">יצירת כרטיס מהספרים הפתוחים</button>
                 <button id="show-hidden-card-menu-item" type="button" role="menuitem" data-card-action="show-hidden">הצגת כרטיס מוסתר…</button>
+                <button id="restore-card" class="hidden" disabled type="button" role="menuitem" data-card-action="trash">שחזור כרטיס מסל המחזור…</button>
+                <button type="button" role="menuitem" data-card-action="backup">גיבוי וייבוא כרטיסים…</button>
               </div>
             </div>
           </div>
@@ -318,6 +329,9 @@
         <div id="content-context-after" class="preview-context" data-i18n-skip></div>
         <div class="search-tool-row">
           <button type="button" id="content-preview-context" class="search-action" aria-expanded="false" aria-controls="content-context-before content-context-after">הרחב הקשר</button>
+          <button id="content-before-more" class="search-action hidden" type="button">עוד לפני</button>
+          <button id="content-after-more" class="search-action hidden" type="button">עוד אחרי</button>
+          <button id="content-copy-context" class="search-action hidden" type="button">העתק עם הקשר</button>
           <span id="content-context-status" role="status"></span>
         </div>
         <p id="content-preview-feedback" role="status"></p>
@@ -328,6 +342,7 @@
       </div>
       <footer class="search-tool-row">
         <button id="content-preview-open" class="search-action primary-search" type="button">פתח בספר</button>
+        <button id="content-preview-collect" type="button" aria-pressed="false" class="search-action">בחר מקור</button>
         <button id="content-preview-add" type="button" class="search-action">הוסף לכרטיס</button>
         <button id="content-preview-copy" class="search-action" type="button">העתק עם מקור</button>
         <button id="content-preview-prev" class="search-action" type="button">הקודם</button>
@@ -373,6 +388,10 @@
           <label id="home-store-row">
             <span>הצג את סמלי החנות כשיש חיבור לאינטרנט<small id="home-store-reason" hidden></small><small id="home-store-hint">התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.</small></span>
             <input type="checkbox" role="switch" name="storeIcons" aria-describedby="home-store-reason home-store-hint">
+          </label>
+          <label>
+            <span>מעבר אוטומטי לסמלי החנות<small>כאשר סמלי אוצריא חסרים, אפשר לטעון תמונות מהחנות גם אם התצוגה הרגילה כבויה.</small></span>
+            <input type="checkbox" role="switch" name="autoStoreIcons">
           </label>
         </section>
       </div>
@@ -426,6 +445,10 @@
           <label for="groupName">שם הכרטיס</label>
           <input id="groupName" type="text" maxlength="80" placeholder="לדוגמה: הלכות ברכות"
             aria-describedby="groupNameError" required>
+          <div id="card-conflict" class="hidden card-notice">
+            <button type="button" class="secondary" id="card-retry-draft">רענן כרטיסים ושמור את הטיוטה בעורך</button>
+            <button type="button" class="secondary" id="card-copy-draft">ערוך כעותק חדש</button>
+          </div>
           <p id="card-draft-status" class="status" role="status"></p>
           <p id="groupNameError" class="inline-field-error hidden" role="alert"></p>
 
@@ -551,13 +574,26 @@
         </form>
       </dialog>
 
+      <dialog id="card-manager" class="system-dialog" aria-labelledby="card-manager-title">
+        <form class="system-dialog-content" method="dialog">
+          <h2 id="card-manager-title"></h2>
+          <div id="card-manager-list"></div>
+          <p id="card-manager-message" role="status"></p>
+          <div class="system-dialog-actions">
+            <button id="card-manager-cancel" class="secondary" type="button">ביטול</button>
+            <button id="card-manager-extra" class="secondary" type="button"></button>
+            <button id="card-manager-accept" class="primary" type="button"></button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="deleteCardConfirmDialog" class="system-dialog">
         <form method="dialog" class="system-dialog-content">
           <h2>מחיקת כרטיס</h2>
           <p id="deleteCardConfirmMessage"></p>
           <div class="system-dialog-actions">
             <button id="deleteCardConfirmCancel" class="secondary" type="button">ביטול</button>
-            <button id="deleteCardConfirmAccept" class="danger secondary" type="button">מחק כרטיס</button>
+            <button id="deleteCardConfirmAccept" class="danger secondary" type="button">העבר לסל המחזור</button>
           </div>
         </form>
       </dialog>
@@ -579,7 +615,7 @@
           <p id="emptyCardMessage"></p>
           <div class="system-dialog-actions">
             <button id="emptyCardContinueButton" class="secondary" type="button">המשך בעריכה</button>
-            <button id="emptyCardDeleteButton" class="danger secondary" type="button">מחק את הכרטיס</button>
+            <button id="emptyCardDeleteButton" class="danger secondary" type="button">העבר לסל המחזור</button>
           </div>
         </form>
       </dialog>

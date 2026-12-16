@@ -2612,3 +2612,27 @@ button.content-search-book-count-row:disabled { cursor: default; }
 .identity-review small { color:var(--color-on-surface-variant); }
 .identity-review select { width:100%; min-width:0; color:var(--color-on-surface); background:var(--color-surface); }
 .identity-review .dialog-actions { flex-wrap:wrap; }
+
+.card-notice, #card-manager .system-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+}
+.card-notice { margin-block-end: .75rem; font-size: .875rem; }
+.card-notice button, .collect-actions button {
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-md);
+  padding: .35rem .7rem;
+  cursor: pointer;
+}
+#card-manager-list { overflow: auto; max-height: 45vh; overflow-wrap: anywhere; }
+#card-manager-list label { display: flex; gap: .6rem; align-items: center; padding: .65rem; cursor: pointer; }
+#card-manager-list label:has(:checked) { background: var(--color-secondary-container); border-radius: var(--radius-md); }
+#card-manager-list input { width: 1rem; height: 1rem; flex-shrink: 0; accent-color: var(--color-primary); }
+.content-hit-row:has(.collect-source:not(.hidden)) { grid-template-columns: auto minmax(0,1fr) auto; gap: .5rem; }
+.content-hit-row .collect-source { width: 1.1rem; height: 1.1rem; accent-color: var(--color-primary); }
+.content-hit-row:has(.collect-source:checked), .search-action[aria-pressed="true"] { background: var(--color-secondary-container); color: var(--color-on-secondary-container); }
+#toolbarBookDetails { max-height: 24vh; overflow: auto; white-space: pre-line; }

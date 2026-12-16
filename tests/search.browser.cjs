@@ -66,6 +66,7 @@ const server = http.createServer((req,res)=>{
    window.addEventListener('DOMContentLoaded',()=>window.__events['plugin.boot']?.({app:{version:'0.9.98.1',language:'he',textDirection:'rtl'},permissions:['library.books.read','library.content.read','reader.open','history.read','search.fulltext.read']}));
   });
   const address=`http://127.0.0.1:${server.address().port}/index.html`;
+  await require("./issue13.cjs")(browser,address);
   await page.goto(address);
   await page.evaluate(()=>window.HomeDiagnostics.enable());
   await page.fill('#content-search','בדיקה');await page.locator('#content-search').press('Enter');
