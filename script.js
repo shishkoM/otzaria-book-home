@@ -1178,11 +1178,17 @@
       chip.type = 'button';
       chip.className = 'content-scope-chip';
       chip.textContent = `${chipData.label} ×`;
-      chip.addEventListener('click', () => { contentSettingsChangedFields.add('scope'); chipData.remove(); renderContentScope(); void saveContentSearchSettings(); });
+      chip.addEventListener('click', () => { contentSettingsChangedFields.add('scope'); chipData.remove(); clearContentSearch(true); renderContentScope(); void saveContentSearchSettings(); });
       contentScopeChips.append(chip);
     }
     // "כל התקופות" is the empty era value, therefore it is explicitly no filter.
-    contentScopeLabel.textContent = chips.length ? `סינון פעיל (${chips.length})` : 'ללא סינון';
+    const suffix = chips.length ? t('סינון פעיל') + ' (' + chips.length + ')' : t('ללא סינון');
+    contentScopeLabel.textContent = selectedCard ? selectedCard.name + ' · ' + suffix : suffix;
+    const descriptions = chips.map(chip => t(chip.label));
+    if (contentSettingElements.facets.value.trim()) descriptions.push(contentSettingElements.facets.value.trim());
+    contentSettingsButton.title = [t('הגדרות חיפוש'), ...descriptions].join(' · ');
+    contentSettingsButton.setAttribute('aria-label', contentSettingsButton.title);
+    contentSettingsButton.classList.toggle('has-scope', descriptions.length > 0);
     contentScopeBase.checked = contentScope.baseBooksOnly;
     // No selected eras means all eras. When one or more era chips exist, keep
     // a neutral placeholder selected so choosing "כל התקופות" fires change
@@ -1665,14 +1671,14 @@
     void saveContentSearchHistory();
   }
 
-  function clearContentSearch() {
+  function clearContentSearch(preserveQuery = false) {
     void cancelActiveContentSearch();
     contentSearchOperation = null;
     contentHighlightPlans.clear();
     contentSearchEffectiveQuery = '';
     contentSearchBasePayload = null;
-    contentSearchInput.value = '';
-    contentSearchClearButton.classList.add('hidden');
+    if (preserveQuery !== true) contentSearchInput.value = '';
+    contentSearchClearButton.classList.toggle('hidden', !contentSearchInput.value);
     contentSearchResults.replaceChildren();
     contentSearchResultKeys.clear();
     resetContentSearchMeta();
@@ -1681,7 +1687,7 @@
     activeContentResultIndex = -1;
     syncComboboxActiveOption(contentSearchInput, contentSearchResults, -1, 'content-result-option');
     contentSearchStatus.textContent = '';
-    contentSearchInput.focus();
+    if (preserveQuery !== true) contentSearchInput.focus();
   }
 
   function contentSearchHasScope(settings) {
@@ -1866,7 +1872,12 @@
     }
     contentNativeSearchButton.disabled = true;
     try {
+      const sequence = contentSearchSequence;
+      const input = contentSearchInput.value;
+      const selected = contentScope.cardId;
       const cardScope = await refreshSelectedCardScopeIdentity();
+      if (sequence !== contentSearchSequence || input !== contentSearchInput.value ||
+          selected !== contentScope.cardId || (selected && !cardScope)) return;
       const settings = readContentSettingsFromForm();
       const params = contentSearchPayload(rawQuery, 0, cardScope);
       if (contentSearchOperation?.parentPage && contentSearchOperation.inputQuery === rawQuery) {
@@ -1882,6 +1893,14 @@
       await closeHomeAfterNavigation();
     } catch (error) {
       contentSearchStatus.textContent = `${t('לא ניתן לפתוח את החיפוש המובנה של אוצריא.')} ${t(String(error?.message || error))}`;
+      if (contentScope.cardId) {
+        const fallback = document.createElement('button');
+        fallback.type = 'button';
+        fallback.className = 'search-action';
+        fallback.textContent = t('חפש בדף הבית באותו סינון');
+        fallback.addEventListener('click', () => void runContentSearch(), { once:true });
+        contentSearchStatus.append(' ', fallback);
+      }
       console.warn('[book-home] Native search handoff failed', error);
     } finally { contentNativeSearchButton.disabled = false; }
   }
@@ -2233,7 +2252,7 @@
       result.openSearchQuery ?? resultSearchPayload?.query ?? (contentSearchEffectiveQuery || contentSearchInput.value || '')
     ).trim();
     const payload = {
-      index: Math.max(0, Number(result.index) || 0),
+      index: cardPositionIndex(result, result.index),
       // Match the table-search plugin's native opening path: the exact
       // engine result index plus the exact query text that produced it.
       // Otzaria owns the reader's search-result highlighting.
@@ -2309,57 +2328,228 @@
   }
 
   let previewIndex = -1;
+  let previewSources = [];
+  let previewSource = null;
+  let previewGeneration = 0;
+  let contextGeneration = 0;
+  let previewReturnFocus = null;
+
+  function resetPreviewContext() {
+    ++contextGeneration;
+    searchUI('context-before').replaceChildren();
+    searchUI('context-after').replaceChildren();
+    searchUI('context-status').replaceChildren();
+    searchUI('preview-context').setAttribute('aria-expanded', 'false');
+    searchUI('preview-context').textContent = t('הרחב הקשר');
+    searchUI('preview-copy').textContent = t('העתק עם מקור');
+  }
+
+  function choosePreviewSource(which) {
+    const result = previewSources[which];
+    if (!result) return;
+    ++previewGeneration;
+    previewSource = result;
+    resetPreviewContext();
+    searchUI('preview-source').value = String(which);
+    searchUI('preview-title').textContent = result.book || result.bookId || t('ספר');
+    searchUI('preview-ref').textContent = [result.categoryPath, stripSearchDisplayMarkup(result.reference)]
+      .filter(Boolean).join(' · ');
+    searchUI('preview-feedback').textContent = '';
+    searchUI('preview-copy').disabled = !resultText(result);
+    searchUI('preview-add').disabled = false;
+    renderSearchSnippet(searchUI('preview-text'), result);
+    searchUI('preview').querySelector('.search-preview-body').scrollTop = 0;
+  }
+
   function previewSearchResult(index) {
     const rows = contentSearchOperation?.pageResults || [];
     const result = rows[index];
     if (!result) return;
     const dialog = searchUI('preview');
     previewIndex = index;
-    searchUI('preview-title').textContent = result.book || result.bookId || t('ספר');
-    searchUI('preview-ref').textContent = [result.categoryPath, stripSearchDisplayMarkup(result.reference)]
-      .filter(Boolean).join(' · ');
     searchUI('preview-number').textContent = (index + 1) + ' / ' + rows.length;
     searchUI('preview-prev').disabled = index === 0;
     searchUI('preview-next').disabled = index === rows.length - 1;
-    searchUI('preview-feedback').textContent = '';
-    searchUI('preview-copy').disabled = !resultText(result);
-    renderSearchSnippet(searchUI('preview-text'), result);
+    const siblings = Array.isArray(result.merged) ? result.merged : [];
+    previewSources = [result, ...siblings.map(sibling => ({
+      ...sibling, openSearchPayload:result.openSearchPayload, openSearchQuery:result.openSearchQuery
+    }))];
+    const select = searchUI('preview-source');
+    select.replaceChildren();
     const locations = searchUI('location-list');
     locations.replaceChildren();
-    for (const sibling of Array.isArray(result.merged) ? result.merged : []) {
+    for (const [i, source] of previewSources.entries()) {
+      const option = document.createElement('option');
+      option.value = String(i);
+      option.dataset.i18nSkip = '';
+      option.textContent = (i+1) + '. ' + resultSource(source) +
+        (source.categoryPath && source.reference ? ' · ' + source.categoryPath : '');
+      select.append(option);
+      if (!i) continue;
+      // Retain one-click opening of additional places alongside source selection.
       const place = document.createElement('button');
       place.className = 'search-place';
       place.type = 'button';
       place.dataset.i18nSkip = '';
-      place.textContent = resultSource(sibling);
-      place.addEventListener('click', () => void openSearchResult({
-        ...sibling, openSearchPayload: result.openSearchPayload, openSearchQuery: result.openSearchQuery
-      }, place));
+      place.textContent = resultSource(source);
+      place.addEventListener('click', () => void openSearchResult(source, place));
       locations.append(place);
     }
-    searchUI('locations').classList.toggle('hidden', !locations.childElementCount);
-    if (!dialog.open) dialog.showModal();
-    dialog.querySelector('.search-preview-body').scrollTop = 0;
+    searchUI('source-picker').classList.toggle('hidden', !siblings.length);
+    searchUI('locations').classList.toggle('hidden', !siblings.length);
+    choosePreviewSource(0);
+    if (!dialog.open) {
+      previewReturnFocus = document.activeElement;
+      dialog.showModal();
+    }
   }
 
+  function compactContextText(raw, before) {
+    const value = String(raw || '').trim();
+    return value.length <= 480 ? value : before ? '…' + value.slice(-480) : value.slice(0,480) + '…';
+  }
+
+  function verifiedPreviewLine(line, snippet, continuation = '') {
+    const normalize = value => String(value || '').normalize('NFD')
+      .replace(/\p{M}/gu, '').replace(/[^\p{Letter}\p{Number}]/gu, '').toLowerCase();
+    const center = normalize(line);
+    const expected = normalize(snippet);
+    if (!center) return false;
+    if (!snippet) return true; // A merged sibling may only have an exact UID and section.
+    if (!expected) return false;
+    const whole = center + normalize(continuation);
+    const at = whole.indexOf(expected);
+    return at >= 0 && at < center.length && whole.indexOf(expected, at+1) < 0;
+  }
+
+  async function expandPreviewContext() {
+    const result = previewSource;
+    const button = searchUI('preview-context');
+    const status = searchUI('context-status');
+    const expanded = button.getAttribute('aria-expanded') === 'true';
+    resetPreviewContext();
+    if (!result) return;
+    if (expanded) { choosePreviewSource(Number(searchUI('preview-source').value)); return; }
+    const index = result.index;
+    const uid = String(result.bookUid || '').trim();
+    const bookId = String(result.bookId || result.book || '').trim();
+    const snippet = resultText(result);
+    if (result.error === 'forbidden') {
+      status.textContent = t('התצוגה המקדימה מוגבלת בספר זה.');
+      return;
+    }
+    if (result.type !== 'text' || !uid || !bookId || !Number.isSafeInteger(index) || index < 0 ||
+        (!snippet && result === previewSources[0])) {
+      status.textContent = t('ההקשר זמין לשורות טקסט מזוהות בלבד.');
+      return;
+    }
+    const ticket = contextGeneration;
+    const search = contentSearchOperation;
+    const current = () => ticket === contextGeneration && searchUI('preview').open &&
+      search === contentSearchOperation && !search?.cancelled && previewSource === result;
+    button.setAttribute('aria-expanded','true');
+    button.textContent = t('צמצם הקשר');
+    status.textContent = t('טוען את ההקשר…');
+    const section = async sectionIndex => {
+      if (sectionIndex < 0 || !current()) return '';
+      try {
+        const data = unwrapHostResponse(await window.Otzaria.call('reader.getSectionTextMap', {
+          bookUid:uid, bookId, sectionIndex, layer:'rendered',
+          includeWords:false, includeChars:false, includeSourceMap:false
+        }));
+        if (!current() || data?.sectionIndex !== sectionIndex || data.bookId !== bookId ||
+            (data.bookUid && data.bookUid !== uid) || typeof data.renderedText !== 'string') return '';
+        return data.renderedText.trim();
+      } catch { return ''; }
+    };
+    const center = await section(index);
+    if (!current()) return;
+    const continuation = center && result.continuesToNextLine ? await section(index+1) : '';
+    if (!current()) return;
+    if (!verifiedPreviewLine(center, snippet, continuation)) {
+      resetPreviewContext();
+      status.textContent = t('אין הקשר מאומת למיקום הזה.');
+      return;
+    }
+    const [before, after] = await Promise.all([section(index-1),
+      result.continuesToNextLine ? '' : section(index+1)]);
+    if (!current()) return;
+    searchUI('context-before').textContent = compactContextText(before,true);
+    searchUI('context-after').textContent = compactContextText(after,false);
+    if (!snippet) {
+      const text = compactContextText(center,false);
+      previewSource = { ...result, text };
+      renderSearchSnippet(searchUI('preview-text'), previewSource);
+      searchUI('preview-copy').disabled = false;
+    }
+    status.textContent = t(before || after || !snippet
+      ? 'ההעתקה כוללת רק את הקטע הנבחר ואת מקורו.' : 'אין קטעים סמוכים זמינים.');
+    searchUI('preview-text').scrollIntoView({block:'nearest'});
+  }
+
+  function previewCardBook(hit) {
+    if (!hit || !Number.isSafeInteger(hit.index) || hit.index < 0 ||
+        (!String(hit.bookUid || '').trim() && !hit.external &&
+        (numericBookId(hit.id) === null || !hit.source))) return null;
+    const ref = stripSearchDisplayMarkup(hit.reference || '');
+    const index = cardPositionIndex(hit, hit.index);
+    return sanitizeCardBook({ ...hit, title:hit.book || hit.bookId || hit.title, index,
+      ref, positions:[{index,ref}], positionMode:'fixed' });
+  }
+
+  async function addPreviewToCard() {
+    const source = previewSource;
+    const ticket = previewGeneration;
+    const search = contentSearchOperation;
+    const current = () => ticket === previewGeneration && searchUI('preview').open &&
+      search === contentSearchOperation && !search?.cancelled;
+    if (!source) return;
+    const add = searchUI('preview-add');
+    add.disabled = true;
+    try {
+      if (cardsLoadPromise) await cardsLoadPromise;
+      if (!current()) return;
+      let hit = source;
+      if (!hit.type && hit.bookUid) {
+        const metadata = unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', {bookUid:hit.bookUid}));
+        if (!current()) return;
+        if (metadata?.bookUid === hit.bookUid) hit = {...metadata, ...hit, type:metadata.type};
+      }
+      const book = previewCardBook(hit);
+      if (!book) throw new Error('missing exact result identity');
+      openToolbarCardPicker(book);
+    } catch {
+      if (current()) searchUI('preview-feedback').textContent = t('אין זיהוי ודאי של הספר והמיקום להוספה לכרטיס.');
+    } finally { if (ticket === previewGeneration) add.disabled = false; }
+  }
+
+  searchUI('preview-add').addEventListener('click', () => void addPreviewToCard());
+  searchUI('preview-context').addEventListener('click', () => void expandPreviewContext());
+  searchUI('preview-source').addEventListener('change', event => choosePreviewSource(Number(event.target.value)));
   searchUI('preview-close').addEventListener('click', () => searchUI('preview').close());
   searchUI('preview').addEventListener('close', () => {
+    if (searchUI('preview').open) return;
+    ++previewGeneration;
+    resetPreviewContext();
+    previewSource = null;
+    previewSources = [];
+    searchUI('preview-source').replaceChildren();
     searchUI('location-list').replaceChildren();
     searchUI('preview-text').replaceChildren();
     previewIndex = -1;
+    if (previewReturnFocus?.isConnected) previewReturnFocus.focus({preventScroll:true});
+    previewReturnFocus = null;
   });
   searchUI('preview-prev').addEventListener('click', () => previewSearchResult(previewIndex - 1));
   searchUI('preview-next').addEventListener('click', () => previewSearchResult(previewIndex + 1));
-  searchUI('preview-open').addEventListener('click', (event) => {
-    const result = contentSearchOperation?.pageResults[previewIndex];
-    if (result) void openSearchResult(result, event.currentTarget);
+  searchUI('preview-open').addEventListener('click', event => {
+    if (previewSource) void openSearchResult(previewSource, event.currentTarget);
   });
   searchUI('preview-copy').addEventListener('click', () => {
-    const result = contentSearchOperation?.pageResults[previewIndex];
-    if (result) void copySearchRows([result], searchUI('preview-feedback'));
+    if (previewSource) void copySearchRows([previewSource], searchUI('preview-feedback'));
   });
-  searchUI('preview').addEventListener('keydown', (event) => {
-    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+  searchUI('preview').addEventListener('keydown', event => {
+    if (event.target === searchUI('preview-source') || (event.key !== 'PageDown' && event.key !== 'PageUp')) return;
     event.preventDefault();
     previewSearchResult(previewIndex + (event.key === 'PageDown' ? 1 : -1));
   });
@@ -2508,8 +2698,19 @@
     // Resolve only for this search. Searching must not edit the user's cards,
     // touch timestamps, rebuild the homepage or wait for storage writes.
     const before = card.books;
+    function assertCardCurrent() {
+      let snapshot;
+      try { snapshot = localStorage.getItem(CARDS_STORAGE_KEY); } catch { /* isolated WebView */ }
+      if (scopedCard() !== card || card.books !== before ||
+          (snapshot !== undefined && snapshot !== loadedCardsLocalSnapshot)) {
+        throw new Error(t('הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית כדי לרענן את הסינון.'));
+      }
+    }
+    assertCardCurrent();
     const resolved = await resolveCardBooksCanonical(before, { isCurrent: current });
-    return current() ? { id: selectedId, books: resolved } : null;
+    if (!current()) return null;
+    assertCardCurrent();
+    return { id: selectedId, books: resolved };
   }
 
   function isCurrentContentSearch(sequence) {
@@ -4146,7 +4347,7 @@
 
   async function writeCardsSnapshot(entry) {
     activeCardsSave = entry;
-    try {
+    const persist = async () => {
       // Shared local storage is the synchronous cross-instance revision guard.
       // Do not overwrite a more recent snapshot from another home tab.
       let latestLocalSnapshot;
@@ -4175,7 +4376,7 @@
           key: CARDS_STORAGE_KEY,
           value: envelope
         });
-        unwrapHostResponse(response);
+        if (unwrapHostResponse(response) === false) throw new Error('Card storage was refused');
       } catch (error) {
         sdkError = error;
         console.warn('[home-page] Primary card storage failed', error);
@@ -4184,7 +4385,13 @@
       if (sdkError && localError) {
         throw new Error('Card save failed in both primary and local storage');
       }
-      entry.resolve({ sdkSaved: !sdkError, localSaved: !localError, revision: entry.revision });
+      return { sdkSaved: !sdkError, localSaved: !localError, revision: entry.revision };
+    };
+    try {
+      // Serialize the revision check and the complete dual-store write on
+      // WebViews sharing an origin. Opaque origins retain the snapshot guard.
+      const locks = window.isSecureContext && window.origin !== 'null' && window.navigator?.locks;
+      entry.resolve(await (locks ? locks.request(CARDS_STORAGE_KEY, persist) : persist()));
     } catch (error) {
       // A failed older write must not roll back newer edits held by the next
       // snapshot. Callers retain their draft and can explicitly retry.
@@ -4452,6 +4659,7 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', `פעולות עבור ${card.name}`);
     menuAction(menu, 'עריכת הכרטיס', () => openCardEditor(card));
+    menuAction(menu, t('חפש בכרטיס זה'), () => searchInsideCard(card.id));
     menuAction(menu, 'פתח ספרים נבחרים', () => openSelectedBooks(card));
     menuAction(menu, 'עדכן מהמיקומים הנוכחיים', () => updateCardPositions(card));
     menuAction(menu, 'בדוק והשלם מזהי ספרים', () => repairCardBooks(card));
@@ -4642,6 +4850,9 @@
   let suspendedCardDrafts = [];
 
   function setCardStatus(message = '', isError = false) {
+    const draftStatus = document.getElementById('card-draft-status');
+    draftStatus.textContent = t(message);
+    draftStatus.classList.toggle('error', Boolean(isError));
     cardEditorStatus.textContent = t(message);
     cardEditorStatus.classList.toggle('error', Boolean(isError));
   }
@@ -5877,7 +6088,7 @@
 
     const targetPosition = normalized.positions?.[0]?.index ?? normalized.index ?? 0;
     const duplicate = editingCardBooks.some((existing) => {
-      if (!sameCardBook(existing, normalized)) return false;
+      if (existing.positionMode === 'last' || !sameCardBook(existing, normalized)) return false;
       return (existing.positions || [{ index: existing.index }]).some(
         (position) => Number(position?.index ?? 0) === Number(targetPosition)
       );
@@ -5891,11 +6102,22 @@
       return false;
     }
 
-    if (editingCardBooks.length >= CARD_MAX_BOOKS) {
-      setCardStatus(`אפשר להוסיף עד ${CARD_MAX_BOOKS} ספרים לכרטיס.`, true);
-      return false;
+    // A fixed source must not disappear behind a last-read rule. Keep that
+    // rule (and its layout index) intact, and add a separate fixed entry.
+    const fixed = editingCardBooks.find(item => item.positionMode !== 'last' && sameCardBook(item, normalized));
+    if (fixed) {
+      if (fixed.positions.length >= CARD_MAX_POSITIONS_PER_BOOK) {
+        setCardStatus(`אפשר להוסיף עד ${CARD_MAX_POSITIONS_PER_BOOK} מיקומים לספר.`, true);
+        return false;
+      }
+      fixed.positions.push({ ...normalized.positions[0] });
+    } else {
+      if (editingCardBooks.length >= CARD_MAX_BOOKS) {
+        setCardStatus(`אפשר להוסיף עד ${CARD_MAX_BOOKS} ספרים לכרטיס.`, true);
+        return false;
+      }
+      editingCardBooks.push(normalized);
     }
-    editingCardBooks.push(normalized);
     renderEditorBooks();
     persistCardEditorRecovery();
     setCardStatus(
@@ -6007,7 +6229,7 @@
     activeToolbarCardIndex = -1;
     renderToolbarCardChoices();
     if (!toolbarCardDialog.open) toolbarCardDialog.showModal();
-    setTimeout(() => toolbarCardSearch.focus(), 0);
+    setTimeout(() => { if (toolbarCardDialog.open) toolbarCardSearch.focus(); }, 0);
   }
 
   async function openCardFromToolbar(choice) {
@@ -6058,6 +6280,7 @@
       cardEditor.close();
     }
     if (!openCardEditor(null, [book])) return;
+    establishCardEditorBaseline({ dirty:true });
     setCardStatus(
       `„${book.title}” נוסף לכרטיס החדש במיקום ${toolbarBookLocationText(book)}.`
     );
@@ -9818,15 +10041,33 @@
     renderContentScope();
   });
 
-  contentScopeCard.addEventListener('change', () => {
+  function chooseScopeCard(id) {
+    clearContentSearch(true);
     contentSettingsChangedFields.add('scope');
-    contentScope.cardId = String(contentScopeCard.value || '');
+    contentScope.cardId = String(id || '');
     if (contentScope.cardId) contentScope.books = [];
     renderContentScope();
     void saveContentSearchSettings();
-  });
+  }
 
-  document.addEventListener('book-home-language-applied', renderContentScopeCardOptions);
+  async function searchInsideCard(id) {
+    clearContentSearch(true);
+    const ticket = contentSearchSequence;
+    await ensureContentSearchReady();
+    if (ticket !== contentSearchSequence) return;
+    chooseScopeCard(id);
+    closeContentSearchHistory();
+    contentSettingsPanel.classList.add('hidden');
+    contentSettingsButton.setAttribute('aria-expanded', 'false');
+    contentSearchStatus.textContent = scopedCard()?.books?.length
+      ? contentSettingsButton.title
+      : t('הכרטיס שנבחר אינו זמין לחיפוש. בחר כרטיס אחר או נקה את הסינון.');
+    contentSearchInput.focus();
+  }
+
+  contentScopeCard.addEventListener('change', () => chooseScopeCard(contentScopeCard.value));
+
+  document.addEventListener('book-home-language-applied', renderContentScope);
 
   contentSearchPrevious.addEventListener('click', () => { void navigateContentSearchPage(-1); });
   contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open) renderContentBookCounts(); });
@@ -10177,6 +10418,11 @@
     if (result.handled) activeToolbarCardIndex = result.index;
   });
 
+  document.getElementById('toolbarCardNew').addEventListener('click', () => {
+    const book = pendingToolbarBook;
+    closeToolbarCardPicker();
+    if (book) createCardFromToolbar(book);
+  });
   toolbarCardCancel.addEventListener('click', closeToolbarCardPicker);
   toolbarCardDialog.addEventListener('cancel', (event) => {
     event.preventDefault();
@@ -10202,11 +10448,12 @@
 
   cardEditor.addEventListener('cancel', (event) => {
     event.preventDefault();
-    closeCardEditor();
+    if (cardEditorForm.getAttribute('aria-busy') !== 'true') closeCardEditor();
   });
 
   cardEditorForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (cardEditorForm.getAttribute('aria-busy') === 'true') return;
     flushCardEditorRecovery();
     if (!editorDataWithinLimits(editingCardBooks, editingCardLayoutRules)) return;
     if (editingCardLayoutRules.some((rule) =>
@@ -10327,8 +10574,12 @@
     renderCards();
 
     try {
-      await saveCards();
+      const receipt = await saveCards();
       cardsStatus.textContent = '';
+      if (searchUI('preview').open) {
+        searchUI('preview-feedback').textContent = t(receipt.sdkSaved
+          ? 'השמירה הושלמה.' : 'הכרטיס נשמר בגיבוי המקומי בלבד.');
+      }
       suspendedCardDrafts = suspendedCardDrafts.filter((draft) =>
         draft.cardId !== editingCardId && draft.draftId !== currentCardDraftId
       );
@@ -10337,7 +10588,8 @@
     } catch (error) {
       if (error?.rollbackAllowed !== false) cards = previous;
       renderCards();
-      setCardStatus(error?.code === 'CARD_SAVE_BUSY' ? error.message : 'שמירת הכרטיס נכשלה.', true);
+      setCardStatus(['CARD_SAVE_BUSY','CARD_SAVE_STALE_INSTANCE'].includes(error?.code)
+        ? error.message : 'שמירת הכרטיס נכשלה.', true);
       console.error('[home-page] Card saving failed', error);
     } finally {
       setEditorButtonBusy(saveButton, false);

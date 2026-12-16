@@ -309,8 +309,17 @@
         <button id="content-preview-close" type="button" aria-label="סגור" autofocus>×</button>
       </header>
       <div class="search-preview-body">
+        <label id="content-source-picker" class="hidden">מקור בתוצאה המאוחדת
+          <select id="content-preview-source"></select>
+        </label>
         <p id="content-preview-ref" data-i18n-skip></p>
+        <div id="content-context-before" class="preview-context" data-i18n-skip></div>
         <div id="content-preview-text" class="content-result-snippet" data-i18n-skip></div>
+        <div id="content-context-after" class="preview-context" data-i18n-skip></div>
+        <div class="search-tool-row">
+          <button type="button" id="content-preview-context" class="search-action" aria-expanded="false" aria-controls="content-context-before content-context-after">הרחב הקשר</button>
+          <span id="content-context-status" role="status"></span>
+        </div>
         <p id="content-preview-feedback" role="status"></p>
         <div id="content-locations" class="hidden">
           <h3>מקומות נוספים בתוצאה זו</h3>
@@ -319,6 +328,7 @@
       </div>
       <footer class="search-tool-row">
         <button id="content-preview-open" class="search-action primary-search" type="button">פתח בספר</button>
+        <button id="content-preview-add" type="button" class="search-action">הוסף לכרטיס</button>
         <button id="content-preview-copy" class="search-action" type="button">העתק עם מקור</button>
         <button id="content-preview-prev" class="search-action" type="button">הקודם</button>
         <span id="content-preview-number"></span>
@@ -416,6 +426,7 @@
           <label for="groupName">שם הכרטיס</label>
           <input id="groupName" type="text" maxlength="80" placeholder="לדוגמה: הלכות ברכות"
             aria-describedby="groupNameError" required>
+          <p id="card-draft-status" class="status" role="status"></p>
           <p id="groupNameError" class="inline-field-error hidden" role="alert"></p>
 
           <label for="bookNameInput">הוספת ספר לפי שם</label>
@@ -591,7 +602,7 @@
 
       <dialog id="toolbarCardDialog" class="system-dialog book-preview-dialog">
         <form method="dialog" class="system-dialog-content">
-          <h2>הוספה לכרטיס קיים</h2>
+          <h2>הוסף לכרטיס</h2>
           <p id="toolbarBookDetails"></p>
           <label for="toolbarCardSearch">חיפוש כרטיס</label>
           <input id="toolbarCardSearch" type="search" autocomplete="off"
@@ -602,6 +613,7 @@
           <div id="toolbarCardList" class="choice-list toolbar-card-list" role="listbox"></div>
           <p id="toolbarCardEmpty" class="search-empty hidden">לא נמצאו כרטיסים מתאימים.</p>
           <div class="system-dialog-actions">
+            <button id="toolbarCardNew" class="primary" type="button">יצירת כרטיס חדש</button>
             <button id="toolbarCardCancel" class="secondary" type="button">ביטול</button>
           </div>
         </form>

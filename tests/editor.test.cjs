@@ -370,3 +370,41 @@ test('host retry checks cancellation before starting another speculative RPC', a
   await rejected;
   assert.equal(calls, 1);
 });
+
+test('preview uses the exact edition, fixed text line zero and PDF page one', () => {
+  const f = fixture(['sanitizeCardBook','previewCardBook','cardPositionIndex','sameCardBook',
+    'normalizeCardExternalIdentity','addToolbarBookToEditor','numericBookId'], `
+    const CARD_IDENTITY_TEXT_LIMIT=2000, CARD_MAX_POSITIONS_PER_BOOK=2, CARD_MAX_BOOKS=2;
+    const CARD_BOOK_TYPES=new Set(['text','pdf']);
+    let editingCardBooks=[];
+    const renderEditorBooks=()=>{},persistCardEditorRecovery=()=>{},toolbarBookLocationText=()=>'',setCardStatus=()=>{};
+    const stripSearchDisplayMarkup=value=>value;
+    const hit={bookUid:'a',book:'Title',reference:'Line',type:'text',source:'library',index:0};
+    const book=previewCardBook(hit);
+  `);
+  assert.equal(f.run('book.positions[0].index'),0);
+  assert.equal(f.run('book.positions[0].ref'),'Line');
+  assert.equal(f.run("previewCardBook({...hit,type:'pdf',index:1}).index"),1);
+  assert.equal(f.run('previewCardBook({...hit,index:null})'),null);
+  assert.equal(f.run("previewCardBook({...hit,bookUid:''})"),null);
+  assert.ok(f.run('addToolbarBookToEditor(book)'));
+  assert.ok(!f.run('addToolbarBookToEditor(book)'));
+  assert.ok(f.run("addToolbarBookToEditor({...book,bookUid:'b'})"));
+  assert.ok(f.run('addToolbarBookToEditor(previewCardBook({...hit,index:4}))'));
+  assert.ok(!f.run('addToolbarBookToEditor(previewCardBook({...hit,index:5}))'));
+  assert.ok(!f.run("addToolbarBookToEditor({...book,bookUid:'c'})"));
+  assert.equal(f.run('editingCardBooks.map(b=>b.positions.map(p=>p.index).join(",")).join("|")'),'0,4|0');
+  assert.ok(f.run("editingCardBooks=[{...book,positionMode:'last'}];addToolbarBookToEditor(book)"));
+  assert.equal(f.run('editingCardBooks.map(b=>b.positionMode).join()'),'last,fixed');
+});
+
+test('preview checks the exact line before requesting neighbours and bounds their display', () => {
+  const f = fixture(['verifiedPreviewLine','compactContextText'],'');
+  assert.ok(f.run("verifiedPreviewLine('שַׁבָּת','שבת')"));
+  assert.ok(f.run("verifiedPreviewLine('זכור את יום','יום השבת','השבת לקדשו')"));
+  assert.ok(!f.run("verifiedPreviewLine('שבת שבת','שבת')"));
+  assert.ok(!f.run("verifiedPreviewLine('יום','השבת','השבת לקדשו')"));
+  assert.ok(!f.run("verifiedPreviewLine('','')"));
+  assert.equal(f.run("compactContextText('a'.repeat(1000)+'b',true).slice(-1)"),'b');
+  assert.equal(f.run("compactContextText('a'.repeat(1000),false).length"),481);
+});

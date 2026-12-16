@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(root, 'script.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const exposed = `
 window.__searchTest = {
- loadBookBreakdown, focusCountedBook, returnToSearchResults,
+ searchInsideCard, loadBookBreakdown, focusCountedBook, returnToSearchResults,
  runContentSearch, openNativeContentSearch, nativeContentSearchHandoff, clearContentSearch, cancelActiveContentSearch, navigateContentSearchPage,
  resumeContentSearchPresentation, collectSearchQueryPage, newContentSearchOperation,
  queueContentSearchResults, waitForContentSearchRender, flushContentSearchRenderQueue,
@@ -632,4 +632,40 @@ test('stop closes a blocked search and late replies never repaint',async t=>{
  next.resolve({done:false,value:{results:[result(12)]}});await settle();
  assert.equal(closed,1);assert.equal(h.w.document.querySelectorAll('.content-result').length,0);
  assert.match(h.w.document.querySelector('#content-search-status').textContent,/נעצר/);
+});
+
+test('same-name card actions replace manual books, retain filters and wait for explicit submission', async t=>{
+ const first=deferred();
+ let held=false;
+ const h=setup(t,{'library.getBookMetadata':({bookUid})=>{
+   if(held && bookUid==='one') return first.promise;
+   return Promise.resolve({bookUid,type:'text',title:'ספר'});
+ }});
+ const book=bookUid=>({bookUid,type:'text',title:'ספר'});
+ h.api.setCards([{id:'A',name:'שיעור',books:[book('one'),book('two')]},
+   {id:'B',name:'שיעור',books:[book('two'),book('three')]}]);
+ h.api.applyContentSettingsToForm({scope:{authors:['רש״י'],books:[book('four')]}});
+ const d=h.w.document;
+ const searches=()=>h.calls.filter(c=>c.method==='search.query');
+ h.query('שלום');
+ await h.api.searchInsideCard('A');
+ assert.equal(d.activeElement.id,'content-search');
+ assert.equal(d.activeElement.value,'שלום');
+ assert.equal(searches().length,0);
+ await h.api.runContentSearch();
+ assert.equal(searches().at(-1).payload.books.map(b=>b.bookUid).join(),'one,two');
+ assert.equal(searches().at(-1).payload.authors[0],'רש״י');
+ held=true;
+ const stale=h.api.runContentSearch();
+ await settle();
+ await h.api.searchInsideCard('B');
+ first.resolve(book('one'));
+ await stale;
+ await h.api.runContentSearch();
+ assert.equal(searches().length,2);
+ assert.equal(searches().at(-1).payload.books.map(b=>b.bookUid).join(),'two,three');
+ h.w.localStorage.setItem('home_page_cards_v1','[]');
+ await h.api.runContentSearch();
+ assert.equal(searches().length,2);
+ assert.equal(h.calls.filter(c=>c.method==='reader.openBook'||(c.method==='storage.set'&&c.payload.key==='home_page_cards_v1')).length,0);
 });

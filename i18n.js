@@ -5,6 +5,22 @@
   // intentionally not translated unless the surrounding UI phrase is known.
   const EN = {
     "אוצריא לא אישרה לדף הבית לטפל בלחיצות על הפלוס. ההעדפה לא השתנתה.": "Otzaria did not grant control of the + button to Home. Your preference has not changed.",
+    "חפש בכרטיס זה": "Search this card",
+    "חפש בדף הבית באותו סינון": "Search here with the same filters",
+    "הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית כדי לרענן את הסינון.": "Cards changed in another tab. Reopen the home page to refresh the filter.",
+    "מקור בתוצאה המאוחדת": "Source in grouped result",
+    "הוסף לכרטיס": "Add to card",
+    "הרחב הקשר": "Expand context",
+    "צמצם הקשר": "Collapse context",
+    "טוען את ההקשר…": "Loading context…",
+    "אין הקשר מאומת למיקום הזה.": "No verified context for this location.",
+    "ההקשר זמין לשורות טקסט מזוהות בלבד.": "Context is available only for identified text lines.",
+    "ההעתקה כוללת רק את הקטע הנבחר ואת מקורו.": "Copy includes only the selected excerpt and its source.",
+    "אין קטעים סמוכים זמינים.": "No adjacent sections available.",
+    "אין זיהוי ודאי של הספר והמיקום להוספה לכרטיס.": "Cannot verify the book and position for this card.",
+    "השמירה הושלמה.": "Card saved.",
+    "הכרטיס נשמר בגיבוי המקומי בלבד.": "Card saved to the local backup only.",
+    "הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית לפני השמירה.": "Cards changed in another tab. Reopen the home page before saving.",
     "נסה שוב": "Try again",
     "לא ניתן לאמת את המהדורה. יש לבדוק את מזהי הספרים בכרטיס.": "Could not verify this edition. Check the book IDs in the card.",
     "בדיקת מהדורות": "Verify editions",
@@ -317,6 +333,7 @@
   }
 
   const patterns = [
+    [/^כרטיס: (.+)$/u, 'Card: $1'],
     [/^עמוד\s+(\d+)$/u, 'Page $1'], [/^שורה\s+(\d+)$/u, 'Line $1'],
     [/^פריטים:\s*(\d+)$/u, 'Items: $1'], [/^ספרים:\s*(\d+)$/u, 'Books: $1'],
     [/^פתח את הכרטיס (.+)$/u, 'Open card $1'], [/^פעולות עבור (.+)$/u, 'Actions for $1'], [/^פתח את (.+)$/u, 'Open $1'],

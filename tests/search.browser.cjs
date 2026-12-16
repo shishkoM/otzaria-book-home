@@ -147,12 +147,23 @@ const server = http.createServer((req,res)=>{
    window.Otzaria.call=(method,payload={})=>{
     if(method==='storage.get' && stored.has(payload.key))return Promise.resolve(stored.get(payload.key));
     if(method==='storage.set'){stored.set(payload.key,structuredClone(payload.value));return Promise.resolve(true);}
+    if(method==='reader.getSectionTextMap'){
+     window.__calls.push({method,payload});
+     const {bookId,bookUid,sectionIndex}=payload;
+     const renderedText=bookUid==='alt-uid'?['פרק קודם','הלכות שבת','פרק הבא'][sectionIndex-91]:
+       ['לפני','יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.','אחרי'][sectionIndex];
+     const reply={bookId,bookUid,sectionIndex,renderedText};
+     if(window.delaySection)return new Promise(resolve=>window.replySection=()=>resolve(reply));
+     return Promise.resolve(reply);
+    }
+    if(method==='library.getBookMetadata'&&payload.bookUid==='alt-uid')
+      return Promise.resolve({bookUid:'alt-uid',title:'משנה תורה',type:'text',source:'library'});
     if(method!=='search.query')return call(method,payload);
     window.__calls.push({method,payload});
-    const loc={bookUid:'alt-uid',book:'משנה תורה',reference:'הלכות שבת, פרק ב',index:92};
+    const loc={type:'text',source:'library',bookUid:'alt-uid',book:'משנה תורה',reference:'הלכות שבת, פרק ב',index:92};
     const rows=[
-      {bookUid:'shabbat',book:'משנה שבת',reference:'פרק א, משנה א',index:1,text:'יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.',mergedCount:2,merged:[loc]},
-      {bookUid:'berachot',book:'תלמוד בבלי, ברכות',reference:'דף כ ע״ב',index:17,text:'זכור את יום השבת לקדשו.'},
+      {bookUid:'shabbat',type:'text',book:'משנה שבת',reference:'פרק א, משנה א',index:1,text:'יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.',mergedCount:2,merged:[loc]},
+      {bookUid:'berachot',type:'pdf',book:'תלמוד בבלי, ברכות',reference:'דף כ ע״ב',index:17,text:'זכור את יום השבת לקדשו.'},
       {bookUid:'rambam',book:'משנה תורה',reference:'הלכות שבת, פרק ל',index:21,text:'ארבעה דברים נאמרו בשבת, שנים מן התורה ושנים מדברי סופרים.'}
     ];
     return {[Symbol.asyncIterator]:async function*(){
@@ -176,6 +187,56 @@ const server = http.createServer((req,res)=>{
   await page.click('#content-preview-next');
   assert.equal(await page.locator('#content-preview-title').textContent(),'תלמוד בבלי, ברכות');
   await page.click('#content-preview-prev');
+  const sectionCalls=()=>page.evaluate(()=>window.__calls.filter(c=>c.method==='reader.getSectionTextMap').length);
+  assert.equal(await sectionCalls(),0);
+  await page.click('#content-preview-context');
+  await page.waitForSelector('#content-context-after:not(:empty)');
+  assert.equal(await page.textContent('#content-context-before'),'לפני');
+  assert.equal(await sectionCalls(),3);
+  await page.click('#content-preview-context');
+  assert.equal(await page.textContent('#content-context-before'),'');
+  await page.evaluate(()=>window.delaySection=true);
+  await page.click('#content-preview-context');
+  await page.waitForFunction(()=>!!window.replySection);
+  await page.click('#content-preview-next');
+  await page.evaluate(()=>{window.delaySection=false;window.replySection();});
+  await page.click('#content-preview-context');
+  assert.equal(await sectionCalls(),4);
+  assert.equal(await page.textContent('#content-context-before'),'');
+  await page.click('#content-preview-prev');
+  await page.selectOption('#content-preview-source','1');
+  await page.click('#content-preview-context');
+  await page.waitForSelector('#content-context-after:not(:empty)');
+  assert.equal(await page.textContent('#content-context-before'),'פרק קודם');
+  await page.screenshot({path:path.join(artifacts,'search-context.png')});
+  await page.click('#content-preview-add');
+  await page.waitForSelector('#toolbarCardDialog[open]');
+  assert.match(await page.textContent('#toolbarBookDetails'),/פרק ב/);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#toolbarCardDialog',{state:'hidden'});
+  await page.click('#content-preview-add');
+  await page.click('#toolbarCardNew');
+  await page.fill('#groupName','מקורות לשיעור');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('home_page_cards_v1')),null);
+  await page.click('#saveGroupButton');
+  await page.waitForSelector('#groupDialog',{state:'hidden'});
+  const sources=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('home_page_cards_v1')).cards[0].books);
+  const entries=await sources();
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].bookUid,'alt-uid');
+  assert.deepEqual(entries[0].positions,[{index:92,ref:'הלכות שבת, פרק ב'}]);
+  await page.click('#content-preview-add');
+  await page.click('#toolbarCardList button');
+  await page.waitForSelector('#groupDialog[open]');
+  assert.match(await page.textContent('#card-draft-status'),/כבר/);
+  await page.click('#cancelButton');
+  assert.deepEqual(await sources(),entries);
+  assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.method==='reader.openBook'||c.method==='reader.closeTab').length),0);
+  assert.equal(await page.locator('.content-result').count(),3);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#content-preview',{state:'hidden'});
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'content-search');
+  await page.press('#content-search','F4');
   await page.click('#content-location-list button');
   await page.waitForFunction(()=>window.__calls.some(x=>x.method==='reader.openBook'&&x.payload.bookUid==='alt-uid'&&x.payload.index===92));
   await page.click('#content-breakdown');
@@ -206,10 +267,22 @@ const server = http.createServer((req,res)=>{
   assert.ok(await page.locator('#content-preview').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await page.screenshot({path:path.join(artifacts,'search-mobile.png')});
   await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1024,height:780});
+  const countQueries=()=>page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').length);
+  const queries=await countQueries();
+  await page.locator('.card-shortcut').first().press('Alt+Enter');
+  await page.getByRole('menuitem',{name:'חפש בכרטיס זה'}).press('Enter');
+  await page.waitForFunction(()=>document.activeElement.id==='content-search');
+  assert.equal(await countQueries(),queries);
+  assert.equal(await page.inputValue('#content-search'),'שבת קודש');
+  assert.match(await page.getAttribute('#content-search-settings-button','title'),/מקורות לשיעור/);
+  await page.click('#content-search-submit');
+  await page.waitForFunction(n=>window.__calls.filter(c=>c.method==='search.query').length>n, queries);
+  assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').at(-1).payload.books),[{bookUid:'alt-uid'}]);
   assert.deepEqual(errors,[]);
   const report={browser:browser.version(),suite:'packaged-page-search',sourceRoot:path.basename(root),passed:true,
    scenarios:['10000-hits-demand-pages','max100-live-rows-default','eviction-and-back','keyboard-active-descendant','reader-return','cancel-pending-stream',
-    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','settings-reset-to-unfiltered-search','enter-with-invalid-hidden-settings','preview-and-merged-sources','book-breakdown-and-return','saved-search','mobile-dialog'],diagnostics};
+    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','settings-reset-to-unfiltered-search','enter-with-invalid-hidden-settings','preview-and-merged-sources','book-breakdown-and-return','saved-search','mobile-dialog','context-race','add-merged-source','scope-from-card'],diagnostics};
   fs.writeFileSync(path.join(artifacts,'search-browser.json'),JSON.stringify(report,null,2)+'\n');
   process.stdout.write(JSON.stringify({suite:report.suite,passed:true,browser:report.browser,scenarios:report.scenarios.length})+'\n');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
