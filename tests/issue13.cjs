@@ -11,15 +11,50 @@ const card = (id, books=[book(1)]) => ({ id, name:id, books, createdAt:stamp, up
 const base = () => ({schemaVersion:2, cards:[card('A')], updatedAt:stamp});
 module.exports = async function verifyCards(browser, address) {
   let primary, writes, file, failures = [];
-  const contexts = [];
+  const contexts = [], claims=new Set();
+  let race=null;
   async function view(options={}, shared=null) {
     const context = shared || await browser.newContext();
     if (!shared) contexts.push(context);
     const page = await context.newPage();
     page.setDefaultTimeout(6500);
     page.on('pageerror', error=>failures.push(error.message));
-    await page.exposeFunction('primaryGet', () => primary);
-    await page.exposeFunction('primarySet', value => { writes++; primary=value; return true; });
+    await page.exposeFunction('primaryGet', () => {
+      if (!race || race.released) return primary;
+      const snapshot=structuredClone(primary);
+      return new Promise(resolve=>{
+        race.readers.push(()=>resolve(snapshot));
+        if (race.readers.length===2) {
+          race.released=true;
+          race.readers.forEach(release=>release());
+        }
+      });
+    });
+    await page.exposeFunction('claimWrite', async name=>{
+      if (race && options.writer !== race.first && !race.firstEntered) {
+        await new Promise(resolve=>race.allowOther=resolve);
+      }
+      claims.add(name);
+      return true;
+    });
+    await page.exposeFunction('listWrites', ()=>{
+      if (race && claims.size>1) {
+        race.contended=true;
+        race.finishFirst?.();
+      }
+      return [...claims];
+    });
+    await page.exposeFunction('releaseWrite', name=>claims.delete(name));
+    await page.exposeFunction('primarySet', async value => {
+      if (race && !race.firstEntered) {
+        race.firstEntered=true;
+        race.allowOther?.();
+        await new Promise(resolve=>race.finishFirst=resolve);
+      }
+      writes++;
+      primary=value;
+      return true;
+    });
     await page.exposeFunction('readBackup', () => file);
     await page.route('http://127.0.0.1:39435/upload', route=>{
       if (route.request().method()==='PUT') file=route.request().postData();
@@ -56,7 +91,11 @@ module.exports = async function verifyCards(browser, address) {
               if (p.key==='home_page_content_search_settings_v1' && options.regex)
                 return {mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{cardId:'A'}};
               return null;
-            case 'storage.set': return p.key===key ? !options.failWrite && window.primarySet(p.value) : true;
+            case 'storage.set':
+              if (p.key.startsWith(key+':writer:')) return window.claimWrite(p.key);
+              return p.key===key ? !options.failWrite && window.primarySet(p.value) : true;
+            case 'storage.list': return window.listWrites();
+            case 'storage.remove': return window.releaseWrite(p.key);
             case 'plugin.setNewTabPage': return true;
             case 'app.getGrantedPermissions': return permissions;
             case 'reader.getCurrentState': return {openTabs:[]};
@@ -96,6 +135,7 @@ module.exports = async function verifyCards(browser, address) {
   async function finish() {
     await Promise.all(contexts.splice(0).map(ctx=>ctx.close()));
     assert.deepEqual(failures,[]);
+    assert.equal(claims.size,0);
     writes=0;
   }
   const menu=async(p,action)=>{
@@ -309,6 +349,126 @@ module.exports = async function verifyCards(browser, address) {
     await target.waitForSelector('.card-shortcut');
     assert.deepEqual(primary.cards,JSON.parse(archive).cards);
     await finish();
+    // Release two isolated pre-write reads from exactly the same snapshot.
+    // Hold the preferred writer's acknowledgement until the other has entered
+    // contention, forcing overlap in both possible write orders.
+    for (const first of ['B','C']) {
+      primary=base();
+      const left=await view({writer:'B'}), right=await view({writer:'C'});
+      race={first, readers:[], released:false, contended:false};
+      await Promise.all([add(left,'B'),add(right,'C')]);
+      assert.equal(race.released,true);
+      assert.equal(race.contended,true);
+      assert.deepEqual(primary.cards.map(c=>c.name),['A',first,first==='B'?'C':'B']);
+      assert.equal(writes,2);
+      race=null;
+      await finish();
+    }
+    // An edit cannot overwrite another view's deletion, even if the card
+    // existed in the original revision of both editors.
+    primary=base();
+    const editor=await view(), deleting=await view();
+    await editor.locator('.card-shortcut').dblclick();
+    await editor.fill('#groupName','Uncommitted');
+    await remove(deleting);
+    await deleting.waitForSelector('#undo-card-delete');
+    await editor.click('#saveGroupButton');
+    await editor.waitForSelector('#card-copy-draft');
+    assert.equal(await editor.inputValue('#groupName'),'Uncommitted');
+    assert.deepEqual(primary.cards,[]);
+    assert.equal(primary.trash[0].card.name,'A');
+    assert.equal(writes,1);
+    await finish();
+
+    // A build-42 snapshot can be exported before any schema-3 write.
+    primary={...base(),cards:[{...card('A',[book(1),{...book(2),positionMode:'last'}]),
+      layoutRules:[{mode:'side',bookIndexes:[0,1]}]}, {...card('H'),hiddenFromHome:true}]};
+    const exporter=await view({local:primary}), writer=await view();
+    const backup=async p=>{
+      await p.click('#card-manager-accept');
+      await p.waitForSelector('#card-manager',{state:'hidden'});
+      return JSON.parse(file);
+    };
+    await menu(exporter,'backup');
+    const migrated=await backup(exporter);
+    assert.equal(migrated.cards.length,2);
+    assert.equal(migrated.cards[1].hiddenFromHome,true);
+    assert.equal(migrated.cards[0].books[1].positionMode,'last');
+    assert.deepEqual(migrated.cards[0].layoutRules[0].bookIndexes,[0,1]);
+    assert.equal(writes,0);
+    await menu(exporter,'backup');
+    await add(writer,'B');
+    const added=await backup(exporter);
+    assert.deepEqual(added.cards,primary.cards);
+    assert.deepEqual(added.cards.map(c=>c.name),['A','H','B']);
+    await menu(exporter,'backup');
+    await remove(writer);
+    await writer.waitForSelector('#undo-card-delete');
+    const removed=await backup(exporter);
+    assert.deepEqual(removed.trash,primary.trash);
+    assert.deepEqual(removed.cards,primary.cards);
+    assert.equal(removed.trash.length,1);
+    await menu(exporter,'backup');
+    await menu(writer,'trash');
+    await writer.click('#card-manager-extra');
+    assert.match(await writer.textContent('#card-manager-message'),/1/);
+    await writer.click('#card-manager-accept');
+    await writer.waitForSelector('#card-manager',{state:'hidden'});
+    assert.deepEqual((await backup(exporter)).trash,[]);
+    await menu(exporter,'backup');
+    file=null;
+    await exporter.evaluate(()=>window.options.failRead=true);
+    await exporter.click('#card-manager-accept');
+    await exporter.waitForFunction(()=>document.querySelector('#card-manager-message').textContent.includes('לא נוצר גיבוי'));
+    assert.equal(file,null);
+    await exporter.evaluate(({key,value})=>{
+      window.options.failRead=false;
+      localStorage.setItem(key,JSON.stringify(value));
+    },{key,value:{...primary,cards:[]}});
+    await exporter.click('#card-manager-accept');
+    await exporter.waitForSelector('#card-manager:not([aria-busy])');
+    assert.equal(file,null);
+    await finish();
+
+    primary=null;
+    file=JSON.stringify(removed);
+    const imported=await view();
+    await menu(imported,'backup');
+    await imported.click('#card-manager-extra');
+    await imported.waitForSelector('#card-manager-list p');
+    await imported.click('#card-manager-accept');
+    await imported.waitForSelector('#card-manager',{state:'hidden'});
+    assert.deepEqual(primary.cards,removed.cards);
+    assert.deepEqual(primary.trash,removed.trash);
+    await finish();
+
+    for (const shared of [false,true]) {
+      primary=base();
+      const owner=await view(), observer=await view({},shared?owner.context():null);
+      await remove(owner);
+      await owner.waitForSelector('#undo-card-delete');
+      await observer.press('#add-card','Enter');
+      await observer.waitForSelector('#restore-card');
+      assert.equal(await observer.evaluate(()=>document.activeElement.dataset.cardAction),'empty');
+      await observer.focus('#restore-card');
+      await owner.click('#undo-card-delete');
+      await owner.waitForSelector('.card-shortcut');
+      await observer.waitForSelector('#restore-card',{state:'hidden'});
+      assert.equal(await observer.locator('#restore-card').isDisabled(),true);
+      assert.equal(await observer.evaluate(()=>document.activeElement.dataset.cardAction),'empty');
+      await remove(owner);
+      await owner.waitForSelector('#undo-card-delete');
+      await observer.waitForSelector('#restore-card');
+      await menu(owner,'trash');
+      await owner.click('#card-manager-extra');
+      await owner.click('#card-manager-accept');
+      await owner.waitForSelector('#card-manager',{state:'hidden'});
+      await observer.waitForSelector('#restore-card',{state:'hidden'});
+      await observer.keyboard.press('End');
+      assert.equal(await observer.evaluate(()=>document.activeElement.dataset.cardAction),'backup');
+      await finish();
+    }
+    console.log('Issue 14: isolated writers, draft conflict, live bin, build 42, fresh backup and clean import passed.');
     console.log('Issue 13: verified read failures, three two-page storage models, edition scans, recycle bin and portable backups');
   } finally { await Promise.all(contexts.splice(0).map(ctx=>ctx.close())); }
 };

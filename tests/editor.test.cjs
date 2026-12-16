@@ -141,9 +141,26 @@ test('synchronous recovery flush cancels timers and preserves older data on quot
   assert.equal(f.run('suspendedCardDrafts.length'), 20, 'no oldest-draft eviction');
 });
 
+function deferredCardStorage(requests) {
+  const values = new Map();
+  return { async call(method, payload) {
+    if (method === 'storage.list') return [...values.keys()];
+    if (method === 'storage.remove') return values.delete(payload.key);
+    if (method === 'storage.get') return values.get(payload.key);
+    assert.equal(method, 'storage.set');
+    if (payload.key === 'cards') {
+      const request = deferred();
+      requests.push({ payload, ...request });
+      await request.promise;
+    }
+    values.set(payload.key,payload.value);
+    return true;
+  } };
+}
+
 test('card saves bound retained snapshots and never acknowledge a discarded explicit state', async () => {
   const requests = [], localWrites = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
@@ -153,7 +170,7 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
     const showCardReadWarning = () => {};
     const unwrapHostResponse = (value) => value;
   `, {
-    window: { Otzaria: { call(method, payload) { const request = deferred(); requests.push({ payload, ...request }); return request.promise; } } },
+    crypto: require('node:crypto').webcrypto, window: { Otzaria: deferredCardStorage(requests) },
     localStorage: { getItem() { return localWrites.length ? JSON.stringify(localWrites.at(-1)) : null; }, setItem(key, value) { localWrites.push(JSON.parse(value)); } }
   });
   const first = f.run('saveCards()');
@@ -161,6 +178,7 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
   const same = f.run('saveCards()');
   assert.equal(second, same, 'identical queued snapshots share their precise receipt');
   await assert.rejects(f.run("cards[0].name = 'three'; saveCards()"), { code: 'CARD_SAVE_BUSY' });
+  await turn();
   assert.equal(requests.length, 1);
   assert.equal(f.run('activeCardsSave.serialized.includes("one")'), true);
   assert.equal(f.run('pendingCardsSave.serialized.includes("two")'), true);
@@ -180,7 +198,7 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
 
 test('failed older dual-store save cannot roll back a newer queued state, and queue survives failure', async () => {
   const requests = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
@@ -190,7 +208,7 @@ test('failed older dual-store save cannot roll back a newer queued state, and qu
     const showCardReadWarning = () => {};
     const unwrapHostResponse = (value) => value;
   `, {
-    window: { Otzaria: { call() { const request = deferred(); requests.push(request); return request.promise; } } },
+    crypto: require('node:crypto').webcrypto, window: { Otzaria: deferredCardStorage(requests) },
     localStorage: { getItem() { return null; }, setItem() { throw new Error('local unavailable'); } }
   });
   const first = f.run('saveCards()');

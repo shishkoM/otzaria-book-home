@@ -2493,15 +2493,24 @@
     };
     const center = await section(index);
     if (!current()) return;
-    const continuation = center && result.continuesToNextLine ? await section(index+1) : '';
-    if (!current()) return;
-    if (!verifiedPreviewLine(center, snippet, continuation)) {
+    const lines = snippet.split(/\r?\n/);
+    const end = result.continuesToNextLine ? (result.matchEndIndex ?? index + lines.length - 1) : index;
+    // A bounded snippet may not show the actual end of a long match. Do not
+    // infer an adjacent section from a clipped or unverifiable continuation.
+    let verified = !result.continuesToNextLine && verifiedPreviewLine(center, snippet);
+    if (result.continuesToNextLine && lines.length > 1 && lines.length <= 12 &&
+        end === index + lines.length - 1 && verifiedPreviewLine(center, lines[0])) {
+      const rest = await Promise.all(lines.slice(1).map((_, i) => section(index + i + 1)));
+      if (!current()) return;
+      verified = rest.every((line, i) => verifiedPreviewLine(line, lines[i + 1])) &&
+        verifiedPreviewLine(center, snippet, rest.join('\n'));
+    }
+    if (!verified) {
       resetPreviewContext();
       status.textContent = t('אין הקשר מאומת למיקום הזה.');
       return;
     }
-    const [before, after] = await Promise.all([section(index-1),
-      result.continuesToNextLine ? '' : section(index+1)]);
+    const [before, after] = await Promise.all([section(index-1), section(end+1)]);
     if (!current()) return;
     searchUI('context-before').textContent = compactContextText(before,true);
     searchUI('context-after').textContent = compactContextText(after,false);
@@ -2550,7 +2559,7 @@
       };
     }
     offerMore('before', before, index - 2);
-    offerMore('after', after, index + 2);
+    offerMore('after', after, end + 2);
     status.textContent = t(before || after || !snippet
       ? 'ההעתקה כוללת רק את הקטע הנבחר ואת מקורו.' : 'אין קטעים סמוכים זמינים.');
     searchUI('preview-text').scrollIntoView({block:'nearest'});
@@ -3441,6 +3450,17 @@
         totalChars += chunk.length;
         if (chunk.length < limit) { complete = true; break; }
       }
+      // A full final chunk does not distinguish EOF from a longer book.
+      // Probe a single character without appending it to the worker input.
+      if (!complete && length === REGEX_MAX_CHARS_PER_BOOK) {
+        if (totalChars >= REGEX_MAX_TOTAL_CHARS || Date.now() - started >= REGEX_TOTAL_BUDGET_MS) break;
+        const extra = unwrapHostResponse(await awaitContentSearchTask(window.Otzaria.call(
+          'library.getBookContent', { ...identity, offset: length, limit: 1 }), sequence));
+        if (!isCurrentContentSearch(sequence)) return null;
+        if (typeof extra !== 'string' || extra.length > 1) throw Error('Invalid end-of-book response');
+        totalChars += extra.length;
+        complete = extra.length === 0;
+      }
       // Arbitrary Regex cannot safely treat a cut prefix as an entire book:
       // $, lookahead and cross-boundary matches would have different semantics.
       // Skip incomplete books instead of reporting speculative false matches.
@@ -3460,6 +3480,7 @@
           bookId: String(book.bookId || book.title || ''), reference: `שורה ${match.index + 1}`,
           index: match.index, text: match.text, highlightQuery: match.match, openSearchQuery: match.match,
           continuesToNextLine: match.continuesToNextLine === true,
+          matchEndIndex: match.endIndex,
           matchOffset: match.offset
         };
         // Keep distinct matches at different offsets on a single line while
@@ -4524,7 +4545,9 @@
       local = readCardCopy(raw, 'local');
     } catch { local = { problem: 'failed' }; }
     const selected = !sdk.state || local.updatedAt > sdk.updatedAt ? local : sdk;
-    const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code);
+    const disagree = sdk.state && local.state && sdk.key !== local.key && local.updatedAt >= sdk.updatedAt;
+    const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code) ||
+      (disagree ? 'conflict' : null);
     return {
       problem, raw, sdkKey: sdk.key, localKey: local.key, source: selected.source, updatedAt: selected.updatedAt || 0,
       state: selected.state || { cards: [], trash: [] }
@@ -4537,6 +4560,7 @@
     warning.querySelector('span').textContent = t({
       future: 'נתוני הכרטיסים נוצרו בגרסה חדשה יותר. יש לעדכן את התוסף כדי למנוע פגיעה בנתונים.',
       corrupt: 'עותק כרטיסים פגום. המידע חלקי והשמירה נעולה.',
+      conflict: 'יש סתירה בין עותקי הכרטיסים. השמירה והייצוא נעולים.',
       failed: 'קריאת הכרטיסים נכשלה. המידע עשוי להיות חלקי והשמירה נעולה.',
       stale: 'הכרטיסים השתנו בדף בית אחר. יש לרענן לפני השמירה.',
       backup: 'הכרטיסים נשמרו באוצריא. הגיבוי המקומי נכשל.'
@@ -4548,6 +4572,10 @@
     const revision = cardsSaveRevision;
     const result = await readCardCopies();
     if (generation !== cardLoadGeneration || revision !== cardsSaveRevision || activeCardsSave) return;
+    applyCardCopies(result);
+  }
+
+  function applyCardCopies(result) {
     cardBaseline = result;
     loadedCardsLocalSnapshot = result.raw;
     cardsFutureStorageBlocked = result.problem === 'future';
@@ -4580,7 +4608,49 @@
     return { cards: [...ids.values()], trash: latest.trash };
   }
 
-  async function persistCardState(state, entry) {
+  // Each isolated WebView has separate Web Locks and local storage. Register a
+  // unique claim in the plugin's shared SDK namespace before the final read.
+  // Only a sole claimant can enter. A later arrival must withdraw even if its
+  // key sorts first, since the other writer may already be inside.
+  async function withCardWriteClaim(persist) {
+    const prefix = CARDS_STORAGE_KEY + ':writer:';
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const call = async (method, args) => unwrapHostResponse(await window.Otzaria.call(method, args));
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const started = Date.now();
+      const random = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+      const key = prefix + started + ':' + random;
+      const checkDeadline = () => {
+        const age = Date.now() - started;
+        if (age < 0 || age > 30000) throw staleCardsError();
+      };
+      try {
+        if (await call('storage.set', { key, value: true }) !== true) throw staleCardsError();
+        for (let spin = 0; spin < 4; spin++) {
+          const keys = await call('storage.list', {});
+          if (!Array.isArray(keys) || !keys.includes(key)) throw staleCardsError();
+          const writers = keys.filter(k => typeof k === 'string' && k.startsWith(prefix)).sort();
+          checkDeadline();
+          if (writers.length === 1) return await persist(checkDeadline);
+          // Recover abandoned claims after a crash. Never delete a live
+          // writer's key or touch any key outside this private namespace.
+          for (const other of writers) {
+            const match = /^(\d{13}):[a-f0-9]{32}$/.exec(other.slice(prefix.length));
+            if (match && Date.now() - Number(match[1]) > 120000) await call('storage.remove', { key: other });
+          }
+          if (writers[0] !== key) break;
+          await pause(20);
+        }
+      } finally {
+        // A cleanup error must not turn a confirmed save into a failed one.
+        try { await call('storage.remove', { key }); } catch { /* expires after a crash */ }
+      }
+      await pause(35 * (attempt + 1));
+    }
+    throw staleCardsError();
+  }
+
+  async function persistCardState(state, entry, checkDeadline) {
     const current = await readCardCopies();
     if (!cardBaseline || current.problem || cardBaseline.problem) {
       cardsDataQuarantined = true;
@@ -4600,8 +4670,12 @@
     const envelope = { schemaVersion: CARDS_SCHEMA_VERSION,
       updatedAt: new Date(Math.max(Date.now(), current.updatedAt + 1)).toISOString(), ...state };
     const serialized = JSON.stringify(envelope);
+    checkDeadline();
     const response = await window.Otzaria.call('storage.set', { key: CARDS_STORAGE_KEY, value: envelope });
     if (unwrapHostResponse(response) !== true) throw new Error('Card storage was not acknowledged');
+    const verified = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY }));
+    if (JSON.stringify(verified?.value ?? verified) !== serialized) throw staleCardsError();
+    checkDeadline();
     let localSaved = false;
     try {
       if (localStorage.getItem(CARDS_STORAGE_KEY) === current.raw) {
@@ -4610,7 +4684,8 @@
       }
     } catch { /* The primary acknowledged this revision. Keep its receipt. */ }
     loadedCardsLocalSnapshot = localSaved ? serialized : current.raw;
-    cardBaseline = { sdkKey: serialized, localKey: localSaved ? serialized : current.localKey, state };
+    cardBaseline = { sdkKey: serialized, localKey: localSaved ? serialized : current.localKey,
+      updatedAt: Date.parse(envelope.updatedAt), state };
     showCardReadWarning(localSaved ? '' : 'backup');
     if (entry.publish || changed) {
       ({ cards, trash: cardTrash } = cloneData(state));
@@ -4648,10 +4723,19 @@
 
   async function writeCardsSnapshot(entry) {
     activeCardsSave = entry;
-    const persist = () => persistCardState(JSON.parse(entry.serialized), entry);
+    const persist = async () => {
+      // Fail before publishing any claim if either copy is unreadable.
+      const initial = await readCardCopies();
+      if (initial.problem) {
+        cardsDataQuarantined = true;
+        showCardReadWarning(initial.problem);
+        throw staleCardsError();
+      }
+      return withCardWriteClaim(check => persistCardState(JSON.parse(entry.serialized), entry, check));
+    };
     try {
       // Serialize the revision check and the complete dual-store write on
-      // WebViews sharing an origin. Opaque origins retain the snapshot guard.
+      // WebViews sharing an origin. The SDK claim covers isolated origins too.
       const locks = window.isSecureContext && window.origin !== 'null' && window.navigator?.locks;
       entry.resolve(await (locks ? locks.request(CARDS_STORAGE_KEY, persist) : persist()));
     } catch (error) {
@@ -4743,18 +4827,21 @@
     showHiddenCardMenuItem.classList.toggle('hidden', !hasHiddenCards);
     showHiddenCardMenuItem.disabled = !hasHiddenCards;
     const restore = document.getElementById('restore-card');
-    restore.classList.toggle('hidden', !cardTrash.length);
-    restore.disabled = !cardTrash.length;
+    const focused = document.activeElement === restore;
+    restore.disabled = cardsDataQuarantined || !cardTrash.length;
+    restore.classList.toggle('hidden', restore.disabled);
+    if (focused && restore.disabled) focusFirstAddCardMenuItem();
     if (!cardTrash.some(entry => entry.id === undoCardId)) undoCard.classList.add('hidden');
     addCardMenu.querySelector('[data-card-action="backup"]').disabled = cardsDataQuarantined;
   }
 
   function renderCards() {
-    cardShortcuts.replaceChildren();
+    // Keep the + trigger and its currently focused menu item attached.
+    for (const child of [...cardShortcuts.children]) if (child !== addCardWrap) child.remove();
     const fragment = document.createDocumentFragment();
     const visibleCards = cards.filter((card) => card.hiddenFromHome !== true);
     visibleCards.forEach((card) => fragment.append(createCardShortcut(card)));
-    cardShortcuts.append(fragment, addCardWrap);
+    cardShortcuts.insertBefore(fragment, addCardWrap);
     addCardButton.disabled = cardsFutureStorageBlocked;
     addCardButton.title = cardsFutureStorageBlocked
       ? 'הוספת כרטיסים חסומה עד לעדכון התוסף, כדי לא לפגוע בנתונים מגרסה חדשה יותר.'
@@ -7782,8 +7869,22 @@
   // Tokens are scoped to a file explicitly chosen by the user. They never
   // enter the archive. Use Save As even when re-exporting an imported file.
   async function exportCardBackup() {
+    const revision = cardsSaveRevision;
+    const previous = cardBaseline;
+    const latest = await readCardCopies();
+    if (!previous || latest.problem || previous.problem || activeCardsSave || pendingCardsSave ||
+        revision !== cardsSaveRevision || (previous.sdkKey && !latest.sdkKey) ||
+        (!previous.sdkKey && previous.localKey && !latest.localKey && !latest.sdkKey) ||
+        (latest.localKey !== previous.localKey && latest.localKey !== latest.sdkKey) ||
+        (previous.updatedAt && latest.updatedAt < previous.updatedAt)) {
+      managerMessage.textContent = t('לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.');
+      return;
+    }
+    const snapshot = latest.state;
+    applyCardCopies(latest);
+    showBackupCounts(snapshot.cards, snapshot.trash);
     const blob = new Blob([JSON.stringify({ format: 'book-home', version: 1, schemaVersion: CARDS_SCHEMA_VERSION,
-      cards, trash: cardTrash })], { type: 'application/json' });
+      cards: snapshot.cards, trash: snapshot.trash })], { type: 'application/json' });
     if (blob.size > 10 * 1024 * 1024) throw Error('Archive exceeds the SDK text-file limit');
     const upload = unwrapHostResponse(await window.Otzaria.call('fs.beginBinaryWrite',
       { purpose: 'user-file', expectedSize: blob.size }));
@@ -7854,13 +7955,17 @@
     previewCardImport(source);
   }
 
+  function showBackupCounts(active, removed) {
+    managerMessage.textContent = t('כרטיסים פעילים') + ' ' + active.length + ' · ' + t('סל המחזור') + ' ' + removed.length;
+  }
+
   function showCardBackup() {
     if (cardsDataQuarantined || !cardBaseline) {
       document.getElementById('retry-cards').focus();
       return;
     }
     showCardManager('גיבוי וייבוא כרטיסים', 'ייצוא כרטיסים', 'ייבוא כרטיסים', exportCardBackup, importCardBackup);
-    managerMessage.textContent = t('כרטיסים פעילים') + ' ' + cards.length + ' · ' + t('סל המחזור') + ' ' + cardTrash.length;
+    showBackupCounts(cards, cardTrash);
     managerList.textContent = t('הגיבוי כולל כרטיסים מוסתרים, מיקומי קריאה ונתיבי ספרים. יש לשמור אותו במקום פרטי.');
   }
 
@@ -10801,6 +10906,40 @@
   });
   input.addEventListener('blur', () => setTimeout(clearResults, 120));
 
+  let cardMenuTimer;
+  let cardMenuTicket = 0;
+
+  async function refreshCardMenu() {
+    clearTimeout(cardMenuTimer);
+    const ticket = ++cardMenuTicket;
+    const revision = cardsSaveRevision;
+    const generation = cardLoadGeneration;
+    const available = () => runtimeBackgroundActive() && !activeCardsSave && !pendingCardsSave &&
+      !document.querySelector('dialog[open]') && revision === cardsSaveRevision && generation === cardLoadGeneration;
+    try {
+      if (!available() || !cardBaseline) return;
+      const result = await readCardCopies();
+      if (!available() || ticket !== cardMenuTicket) return;
+      if (result.problem !== cardBaseline.problem || result.sdkKey !== cardBaseline.sdkKey ||
+          result.localKey !== cardBaseline.localKey) {
+        applyCardCopies(result);
+        if (!addCardMenu.classList.contains('hidden')) positionAddCardMenu();
+      }
+    } finally {
+      // Only an open menu needs polling. Isolated WebViews receive no
+      // storage event when another instance updates its own local mirror.
+      if (ticket === cardMenuTicket && runtimeBackgroundActive() && !addCardMenu.classList.contains('hidden')) {
+        cardMenuTimer = setTimeout(() => {
+          if (!addCardMenu.classList.contains('hidden')) void refreshCardMenu();
+        }, 1500);
+      }
+    }
+  }
+
+  window.addEventListener('storage', event => {
+    if (event.key === CARDS_STORAGE_KEY) void refreshCardMenu();
+  });
+
   function focusFirstAddCardMenuItem() {
     const firstItem = addCardMenu.querySelector('[role="menuitem"]:not([disabled]):not(.hidden)');
     if (!(firstItem instanceof HTMLElement)) return;
@@ -10826,7 +10965,10 @@
     const willOpen = addCardMenu.classList.contains('hidden');
     addCardMenu.classList.toggle('hidden', !willOpen);
     addCardButton.setAttribute('aria-expanded', String(willOpen));
-    if (willOpen) positionAddCardMenu();
+    if (willOpen) {
+      positionAddCardMenu();
+      void refreshCardMenu();
+    }
     // Keyboard activation of the + button must enter the menu immediately.
     // Pointer activation keeps focus on the trigger, as users expect.
     if (willOpen && event.detail === 0) focusFirstAddCardMenuItem();
@@ -11366,6 +11508,8 @@
     storeConnectivityPending = false;
     hostConnectivityKnown = false;
     clearTimeout(toolRetryTimer);
+    clearTimeout(cardMenuTimer);
+    ++cardMenuTicket;
     stopStoreRequests();
     stopClosedBooksMonitor();
     // Non-stream SDK calls may already be running, but no queued request or
@@ -11376,6 +11520,7 @@
 
   function resumeRuntimeBackgroundWork() {
     runtimePaused = false;
+    if (!addCardMenu.classList.contains('hidden')) void refreshCardMenu();
     pumpBookMetadataQueue();
     if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
     else if (hostConnectivityKnown && storeAllowed()) void syncStoreIcons();

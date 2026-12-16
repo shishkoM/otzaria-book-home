@@ -49,7 +49,7 @@ const server = http.createServer((req,res)=>{
      }
      if(method==='storage.get') {
       if(payload.key==='home_page_content_search_settings_v1'&&location.search.includes('regex'))return Promise.resolve({
-       mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{books:[{id:1,bookId:'book',title:'ספר לבדיקה',type:'text',source:'library'}]}
+       mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{books:[{id:1,...(location.search.includes('multi')?{bookUid:'verified-book'}:{}),bookId:'book',title:'ספר לבדיקה',type:'text',source:'library'}]}
       });
       return Promise.resolve(null);
      }
@@ -118,6 +118,31 @@ const server = http.createServer((req,res)=>{
   await page.fill('#content-search','(a+)+$');await page.locator('#content-search').press('Enter');
   await page.waitForFunction(()=>document.querySelector('#content-search-status').textContent.includes('מגבלת זמן החישוב'),null,{timeout:10000});
   assert.ok(await page.evaluate(()=>window.__heartbeat)>10,'main-thread input/timers remain responsive while Regex Worker is stuck');
+  await page.goto(address+'?regex=1&multi');
+  await page.evaluate(()=>{
+   window.__bookText='before\nalpha\nbeta\nafter\nnext';
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text;}}});
+   const call=window.Otzaria.call;
+   window.Otzaria.call=(method,p={})=>{
+    if(method!=='reader.getSectionTextMap')return call(method,p);
+    const {bookUid,bookId,sectionIndex}=p;
+    return Promise.resolve({bookUid,bookId,sectionIndex,renderedText:window.__bookText.split('\n')[sectionIndex]});
+   };
+  });
+  await page.fill('#content-search','alpha\\nbeta');
+  await page.press('#content-search','Enter');
+  await page.click('.search-preview-trigger');
+  await page.click('#content-preview-context');
+  await page.waitForSelector('#content-context-after:not(:empty)');
+  assert.equal(await page.textContent('#content-context-before'),'before');
+  assert.equal(await page.textContent('#content-context-after'),'after');
+  await page.click('#content-after-more');
+  assert.equal(await page.textContent('#content-context-after'),'after\nnext');
+  await page.click('#content-copy-context');
+  assert.match(await page.evaluate(()=>window.copied),/ספר לבדיקה[^\n]*\nbefore\nalpha\nbeta\nafter\nnext$/);
+  await page.click('#content-preview-copy');
+  assert.match(await page.evaluate(()=>window.copied),/ספר לבדיקה[^\n]*\nalpha\nbeta$/);
+  console.log('Issue 14: verified multiline match, next line, expansion and both clipboard formats.');
   // Reproduce the actual Windows host's opaque file:// origin without
   // relaxing Chromium's file-access security. The blob worker must work here.
   await page.goto(pathToFileURL(path.join(root,'index.html')).href+'?regex=1');
@@ -148,6 +173,8 @@ const server = http.createServer((req,res)=>{
    const call=window.Otzaria.call.bind(window.Otzaria);
    const stored=new Map();
    window.Otzaria.call=(method,payload={})=>{
+    if(method==='storage.list')return Promise.resolve([...stored.keys()]);
+    if(method==='storage.remove')return Promise.resolve(stored.delete(payload.key));
     if(method==='storage.get' && stored.has(payload.key))return Promise.resolve(stored.get(payload.key));
     if(method==='storage.set'){stored.set(payload.key,structuredClone(payload.value));return Promise.resolve(true);}
     if(method==='reader.getSectionTextMap'){

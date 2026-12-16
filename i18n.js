@@ -4,6 +4,8 @@
   // UI-only translations. Torah/book/plugin/card names and user content are
   // intentionally not translated unless the surrounding UI phrase is known.
   const EN = {
+    "יש סתירה בין עותקי הכרטיסים. השמירה והייצוא נעולים.": "The card copies disagree. Saving and export are disabled.",
+    "לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.": "Could not verify the latest cards. No backup was created. Refresh and try again.",
     "עותק כרטיסים פגום. המידע חלקי והשמירה נעולה.": "A card copy is damaged. The view is partial and saving is disabled.",
     "קריאת הכרטיסים נכשלה. המידע עשוי להיות חלקי והשמירה נעולה.": "Could not read cards. Some data may be missing. Saving is disabled.",
     "הכרטיסים השתנו בדף בית אחר. יש לרענן לפני השמירה.": "Cards have changed on another home page. Refresh before saving.",
