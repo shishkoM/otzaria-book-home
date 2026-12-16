@@ -25,6 +25,7 @@ const root = path.resolve(__dirname, '..');
       window.events = {};
       window.calls = [];
       window.offlineMode = false;
+      if (location.search.includes('no-icons')) window.iconFailure = 'unsupported';
       const plugins = ['one', 'two', 'three'].map(pluginId => ({pluginId, name:pluginId, toolTabIconName:'book_24_regular'}));
       window.Otzaria = {
         on(name, fn) { window.events[name] = fn; },
@@ -252,6 +253,15 @@ const root = path.resolve(__dirname, '..');
     await toggle('storeIcons',false);
     await waitForNative();
 
+    // First launch in a release preceding #7434, with no stored preferences.
+    await a.evaluate(()=>localStorage.removeItem('sdk:home_page_preferences_v1'));
+    await a.goto(home+'?no-icons');
+    await waitForStore();
+    await a.click('#home-settings');
+    assert.equal(await store.isDisabled(),true);
+    assert.equal(await store.isChecked(),true);
+    assert.equal(await forced.getAttribute('title'),reason);
+    assert.equal(await a.evaluate(()=>localStorage.getItem('sdk:home_page_preferences_v1')), null);
     await a.goto(home+'?older');
     await a.click('#home-settings');
     assert.deepEqual(await registration(),{enabled:true});

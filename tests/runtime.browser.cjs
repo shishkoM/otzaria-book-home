@@ -313,7 +313,9 @@ const fs = require('node:fs');
           colorScheme:{primary, onSurface:dark?'#fff5ec':'#181311'}
         });
       }, {dark, primary});
-      await icons.waitForSelector('.plugin-native-icon');
+      await icons.waitForSelector('#plugin-shortcuts .plugin-native-icon:visible');
+      assert.equal(await icons.locator('#plugin-shortcuts .plugin-native-icon').count(), 5);
+      assert.equal(await icons.locator('#plugin-shortcuts .plugin-native-icon:visible').count(), 4);
       const colors = await icons.locator('.card-shortcut-icon, .card-initials, .shortcut-plus, .plugin-native-icon').evaluateAll(
         nodes => nodes.map(node => getComputedStyle(node).color));
       assert.deepEqual([...new Set(colors)], [expected]);
