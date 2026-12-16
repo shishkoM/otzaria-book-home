@@ -112,6 +112,17 @@
                   </div>
                   <p id="content-mode-help" class="content-setting-help"></p>
                 </fieldset>
+                <details id="content-saved" class="search-saved">
+                  <summary>חיפושים והיקפים שמורים</summary>
+                  <div class="search-save-form">
+                    <input id="content-save-name" type="text" autocomplete="off" maxlength="60" placeholder="שם לשמירה" aria-label="שם לשמירה">
+                    <button id="content-save-query" class="search-action" type="button">שמור חיפוש</button>
+                    <button id="content-save-scope" class="search-action" type="button">שמור היקף</button>
+                  </div>
+                  <p class="content-setting-help">חיפוש כולל את המילים, החלופות וההגדרות. היקף מחיל רק את בחירת הספרים והמסננים על חיפוש אחר.</p>
+                  <div id="content-saved-status" class="content-setting-help" role="status"></div>
+                  <div id="content-saved-list"></div>
+                </details>
                 <div class="content-scope-wrap">
                   <button id="content-scope-button" class="content-scope-button" type="button" aria-haspopup="true" aria-expanded="false">
                     <span aria-hidden="true">☰</span><span id="content-scope-label">סינון לפי ספר או מחבר</span><span aria-hidden="true">⌄</span>
@@ -158,7 +169,7 @@
                 <fieldset class="content-expert-fieldset content-extra-search-options">
                   <legend>אפשרויות חיפוש נוספות</legend>
                   <label class="content-scope-check"><input id="content-any-order" type="checkbox"> אין חשיבות לסדר המילים</label>
-                  <p class="content-setting-help">התוסף מריץ את צירופי סדר המילים ומאחד את התוצאות. עד ארבע מילים בחיפוש אחד.</p>
+                  <p class="content-setting-help">אוצריא מחפשת בכל סדר במרווח שנבחר. בשילובים הדורשים חישוב מקומי אפשר לחפש עד ארבע מילים.</p>
                   <label class="content-scope-check"><input id="content-regex-enabled" type="checkbox"> חיפוש לפי ביטוי רגולרי (Regex)</label>
                   <div id="content-regex-options" class="content-regex-options hidden">
                     <label class="content-scope-check"><input id="content-regex-case-sensitive" type="checkbox"> הבחנה בין אותיות גדולות וקטנות</label>
@@ -217,17 +228,35 @@
                     <textarea id="content-facets" rows="2" placeholder="/תנך"></textarea>
                   </label>
                 </fieldset>
-                <button id="content-reset-settings" class="content-reset-settings" type="button">חזרה לברירת מחדל</button>
+                <div class="search-settings-footer">
+                  <button id="content-apply-search" type="button" class="search-action primary-search">חפש עכשיו</button>
+                  <button id="content-reset-settings" class="content-reset-settings" type="button">חזרה לברירת מחדל</button>
+                </div>
               </div>
-              <div id="content-search-status" class="status" role="status" aria-live="polite"></div>
+              <div class="search-response">
+                <div id="content-search-status" class="status" role="status" aria-live="polite"></div>
+                <button id="content-stop" type="button" class="search-action hidden">עצור חיפוש</button>
+              </div>
+              <div id="content-result-tools" class="search-tool-row hidden">
+                <button id="content-return" type="button" class="search-action hidden">חזרה לכל התוצאות</button>
+                <span id="content-focused-book" data-i18n-skip></span>
+                <button id="content-breakdown" type="button" class="search-action">תוצאות לפי ספר</button>
+                <button id="content-copy-page" type="button" class="search-action">העתק עמוד</button>
+                <span id="content-action-feedback" role="status"></span>
+              </div>
               <details id="content-book-counts-panel" class="content-search-book-counts hidden">
                 <summary id="content-book-counts-summary">פירוט תוצאות לפי ספר</summary>
+                <input id="content-filter-counts" type="search" autocomplete="off" placeholder="סינון הספרים שנמצאו" aria-label="סינון הספרים שנמצאו">
                 <div id="content-book-counts-list" class="content-search-book-counts-list"></div>
               </details>
               <div id="content-search-results" class="content-search-results hidden" role="listbox" aria-label="תוצאות חיפוש בתוכן"></div>
               <nav class="content-search-pagination" aria-label="דפדוף בתוצאות חיפוש">
                 <button id="content-search-previous" class="secondary compact hidden" type="button">העמוד הקודם</button>
                 <span id="content-search-page-status" role="status" aria-live="polite"></span>
+                <label id="content-jump-wrap" class="hidden">מעבר לעמוד
+                  <input type="number" id="content-jump" min="1" inputmode="numeric" aria-label="מספר עמוד">
+                </label>
+                <button type="button" class="search-action hidden" id="content-jump-go">עבור</button>
                 <button id="content-search-load-more" class="secondary compact hidden" type="button">העמוד הבא</button>
               </nav>
             </form>
@@ -273,6 +302,29 @@
         </div>
       </main>
     </div>
+
+    <dialog id="content-preview" class="home-settings-dialog search-preview" aria-labelledby="content-preview-title">
+      <header class="dialog-header">
+        <h2 id="content-preview-title" data-i18n-skip></h2>
+        <button id="content-preview-close" type="button" aria-label="סגור" autofocus>×</button>
+      </header>
+      <div class="search-preview-body">
+        <p id="content-preview-ref" data-i18n-skip></p>
+        <div id="content-preview-text" class="content-result-snippet" data-i18n-skip></div>
+        <p id="content-preview-feedback" role="status"></p>
+        <div id="content-locations" class="hidden">
+          <h3>מקומות נוספים בתוצאה זו</h3>
+          <div id="content-location-list"></div>
+        </div>
+      </div>
+      <footer class="search-tool-row">
+        <button id="content-preview-open" class="search-action primary-search" type="button">פתח בספר</button>
+        <button id="content-preview-copy" class="search-action" type="button">העתק עם מקור</button>
+        <button id="content-preview-prev" class="search-action" type="button">הקודם</button>
+        <span id="content-preview-number"></span>
+        <button id="content-preview-next" class="search-action" type="button">הבא</button>
+      </footer>
+    </dialog>
 
     <dialog id="homeSettingsDialog" class="home-settings-dialog" aria-labelledby="homeSettingsTitle">
       <header class="dialog-header">

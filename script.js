@@ -18,6 +18,8 @@
   const CONTENT_SEARCH_SETTINGS_KEY = 'home_page_content_search_settings_v1';
   const CONTENT_SEARCH_HISTORY_KEY = 'home_page_content_search_history_v1';
   const CONTENT_SEARCH_HISTORY_LIMIT = 30;
+  const CONTENT_SAVED_KEY = 'home_page_saved_searches_v1';
+  const searchUI = (id) => document.getElementById('content-' + id);
   const CARD_SEARCH_DELAY_MS = 220;
   const CLOSED_HISTORY_LIMIT = 100;
   const CARD_BOOK_TYPES = new Set(['text', 'pdf', 'epub', 'docx', 'external']);
@@ -682,11 +684,12 @@
       comboboxStates.set(container, state);
     }
     const initialize = (button) => {
+      if (button.hasAttribute('data-combobox-action')) return;
       if (!button.id) button.id = `${state.prefix}-${++comboboxOptionId}`;
       if (button.getAttribute('role') !== 'option') button.setAttribute('role', 'option');
       if (!button.hasAttribute('aria-selected')) button.setAttribute('aria-selected', 'false');
     };
-    const eligible = (button) => button.matches('button') && !button.disabled &&
+    const eligible = (button) => button.matches('button:not([data-combobox-action])') && !button.disabled &&
       !button.hidden && button.getAttribute('aria-hidden') !== 'true';
     const mutations = state.records.concat(state.observer.takeRecords());
     state.records = [];
@@ -824,6 +827,10 @@
       chip.addEventListener('click', () => {
         chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
         contentOptionsByMode[selectedContentMode] = readVisibleContentOptions();
+        if (selectedContentMode === 'advanced') {
+          expertRenderedPositive = null;
+          updateContentSettingsAvailability();
+        }
         void saveContentSearchSettings();
       });
       contentWordOptions.append(chip);
@@ -831,13 +838,16 @@
   }
 
 
-  function splitSearchWords(query) {
-    const folded = String(query || '')
-      .normalize('NFKC')
-      .replace(/[״“”]/gu, '"')
-      .replace(/[׳‘’]/gu, "'")
+  function normalizeSearchQuotes(text) {
+    return String(text || '').normalize('NFKC')
+      .replace(/[״“”]/gu, '"').replace(/[׳‘’]/gu, "'")
       .replace(/([\p{L}\p{N}])''(?=[\p{L}\p{N}])/gu, '$1"');
-    return folded.match(/[\p{L}\p{N}]+(?:["'][\p{L}\p{N}]+)*(?:')?/gu) || [];
+  }
+
+  function splitSearchWords(query) {
+    // Marks stay attached to their letter. Splitting on niqqud would shift
+    // the SDK indices of every alternative and manual gap after it.
+    return normalizeSearchQuotes(query).match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:["'][\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*(?:')?/gu) || [];
   }
 
   function makePerWordKey(word, index) { return `${word}_${index}`; }
@@ -856,15 +866,35 @@
         previous.query = query;
         return previous;
       }
-      return { query, words, wordOptions: {}, alternativeWords: {}, customSpacing: {} };
+      const next = freshPerQuerySide(query);
+      if (!previous || !words.length) return next;
+      // Keep the unchanged prefix and suffix anchored, including repeated
+      // words. Keep a gap only while its two endpoints remain neighbours.
+      let prefix = 0, suffix = 0;
+      const old = previous.words;
+      while (prefix < Math.min(words.length, old.length) && words[prefix] === old[prefix]) prefix++;
+      while (suffix < Math.min(words.length, old.length) - prefix &&
+          words[words.length - suffix - 1] === old[old.length - suffix - 1]) suffix++;
+      let last = -2;
+      words.forEach((word, i) => {
+        const from = i < prefix ? i : i >= words.length - suffix ? i + old.length - words.length : -1;
+        if (from < 0) { last = -2; return; }
+        const flags = previous.wordOptions[makePerWordKey(word, from)];
+        if (flags) next.wordOptions[makePerWordKey(word, i)] = { ...flags };
+        if (previous.alternativeWords[from]) next.alternativeWords[i] = [...previous.alternativeWords[from]];
+        const spacing = previous.customSpacing[last + '-' + from];
+        if (from === last + 1 && spacing != null) next.customSpacing[(i - 1) + '-' + i] = spacing;
+        last = from;
+      });
+      return next;
     };
     contentPerQueryState.positive = update(contentPerQueryState.positive, contentSearchInput.value.trim());
     contentPerQueryState.negative = update(contentPerQueryState.negative, contentSettingElements.negativeQuery.value.trim());
     return contentPerQueryState;
   }
 
-  function compactTrueMap(value) {
-    return Object.fromEntries(Object.entries(value || {}).filter(([, enabled]) => enabled === true));
+  function legalWordOverrides(value) {
+    return Object.fromEntries(Object.entries(value || {}).filter(([key, enabled]) => typeof enabled === 'boolean' && availableContentWordOptions.advanced.includes(key)));
   }
 
   function renderOptionChips(container, selected, onChange) {
@@ -906,19 +936,34 @@
       altInput.type = 'text';
       altInput.placeholder = 'הפרד בפסיקים';
       altInput.value = (side.alternativeWords[index] || []).join(', ');
-      altInput.addEventListener('change', () => {
-        const values = altInput.value.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 50);
+      const updateAlternatives = () => {
+        const values = [...new Set(altInput.value.split(/[,;،]/u).map((value) => value.trim()).filter(Boolean))].slice(0, 50);
         if (values.length) side.alternativeWords[index] = values;
         else delete side.alternativeWords[index];
-      });
+      };
+      altInput.addEventListener('input', updateAlternatives);
+      altInput.addEventListener('change', updateAlternatives);
       alternatives.append(altInput);
       const optionsWrap = document.createElement('div');
       optionsWrap.className = 'content-word-options';
-      renderOptionChips(optionsWrap, side.wordOptions[key] || {}, (option, value) => {
-        const current = { ...(side.wordOptions[key] || {}) };
-        if (value) current[option] = true; else delete current[option];
-        if (Object.keys(current).length) side.wordOptions[key] = current; else delete side.wordOptions[key];
-      });
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'search-inherit';
+      reset.textContent = t('לפי ההגדרות הכלליות');
+      const globals = () => isNegative ? contentNegativeGlobalOptions : contentOptionsByMode.advanced;
+      const refresh = () => {
+        const custom = side.wordOptions[key];
+        reset.hidden = !custom;
+        renderOptionChips(optionsWrap, custom || globals(), (option, value) => {
+          // The SDK replaces the whole global map for an overridden word.
+          // A negative flag can turn off the final inherited expansion.
+          side.wordOptions[key] = { ...(side.wordOptions[key] || globals()), [option]: value };
+          reset.hidden = false;
+        });
+      };
+      reset.addEventListener('click', () => { delete side.wordOptions[key]; refresh(); });
+      refresh();
+      title.append(reset);
       card.append(title, alternatives, optionsWrap);
       if (index < side.words.length - 1) {
         const spacing = document.createElement('label');
@@ -927,11 +972,13 @@
         spacingInput.type = 'number'; spacingInput.min = '0'; spacingInput.max = '30';
         spacingInput.value = side.customSpacing[`${index}-${index + 1}`] ?? '';
         spacingInput.placeholder = 'לפי המרווח הכללי';
-        spacingInput.addEventListener('change', () => {
+        const updateGap = () => {
           const pair = `${index}-${index + 1}`;
           if (spacingInput.value === '') delete side.customSpacing[pair];
-          else side.customSpacing[pair] = String(Math.min(30, Math.max(0, Number(spacingInput.value) || 0)));
-        });
+          else side.customSpacing[pair] = String(contentInteger(spacingInput.value, 0, 0, 30));
+        };
+        spacingInput.addEventListener('input', updateGap);
+        spacingInput.addEventListener('change', updateGap);
         spacing.append(spacingInput);
         card.append(spacing);
       }
@@ -955,6 +1002,8 @@
         renderOptionChips(contentNegativeOptions, contentNegativeGlobalOptions, (option, value) => {
           if (value) contentNegativeGlobalOptions[option] = true; else delete contentNegativeGlobalOptions[option];
           expertRenderedGlobalSignature = JSON.stringify([availableContentWordOptions.advanced, contentNegativeGlobalOptions]);
+          expertRenderedNegative = null;
+          updateContentSettingsAvailability();
           void saveContentSearchSettings();
         });
         expertRenderedGlobalSignature = signature;
@@ -989,10 +1038,7 @@
     setContentRowState(contentNegativeRow, { visible: advanced });
     setContentRowState(contentWordOptionsFieldset, { visible: !fuzzy });
     const positiveWordCount = splitSearchWords(contentSearchInput.value).length;
-    // Per-word advanced controls are useful only when the query contains at
-    // least two words. For a single word the global "אפשרויות לכל המילים"
-    // controls already represent the same setting without duplicating the UI.
-    setContentRowState(contentPerWordFieldset, { visible: advanced && positiveWordCount > 1 });
+    setContentRowState(contentPerWordFieldset, { visible: advanced && positiveWordCount > 0 });
     setContentRowState(contentNegativeFieldset, { visible: advanced && Boolean(contentSettingElements.negativeQuery.value.trim()) });
     setContentRowState(contentEngineFieldset, { visible: true });
     contentDistanceLabel.textContent = fuzzy ? 'מרחק חיפוש מקורב' : 'מרווח בין מילים';
@@ -1021,7 +1067,13 @@
         contentWordOptions.dataset.signature = signature;
       }
     }
-    if (advanced) renderExpertSearchEditors();
+    if (advanced) {
+      renderExpertSearchEditors();
+      for (const gap of contentPerWordOptions.querySelectorAll('input[type="number"]')) gap.disabled = !allWords || !wordDistance;
+      for (const gap of contentNegativePerWordOptions.querySelectorAll('input[type="number"]')) {
+        gap.disabled = contentSettingElements.negativeProximityScope.value !== 'wordDistance';
+      }
+    }
   }
 
   function contentScopeBookKey(book) {
@@ -1216,6 +1268,7 @@
       advanced: { ...(merged.optionsByMode?.advanced || (merged.mode === 'advanced' ? merged.options : {}) || {}) }
     };
     contentNegativeGlobalOptions = { ...(merged.negativeOptions || {}) };
+    expertRenderedPositive = expertRenderedNegative = null;
     contentScope = normalizeContentScope(merged.scope);
     merged.wordMatchMode = contentSearchCapabilities.wordMatchModes.includes(merged.wordMatchMode) ? merged.wordMatchMode : (contentSearchCapabilities.wordMatchModes[0] || 'all');
     merged.proximityScope = contentSearchCapabilities.proximityScopes.includes(merged.proximityScope) ? merged.proximityScope : (contentSearchCapabilities.proximityScopes[0] || 'wordDistance');
@@ -1368,6 +1421,158 @@
     return writer.running;
   }
 
+  // Presets are opt-in. Normal history remains a list of recent query strings.
+  let savedSearchRevision = 0;
+  let editingSavedSearches = false;
+
+  async function readSavedSearches() {
+    const data = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: CONTENT_SAVED_KEY }));
+    if (data == null) return [];
+    if (data.version !== 1 || !Array.isArray(data.items)) throw new Error('Invalid saved searches');
+    return data.items;
+  }
+
+  function savedSearchStatus(message) {
+    searchUI('saved-status').textContent = t(message);
+  }
+
+  async function refreshSavedSearches() {
+    const revision = ++savedSearchRevision;
+    try {
+      const items = await readSavedSearches();
+      if (revision === savedSearchRevision) renderSavedSearches(items);
+    } catch {
+      if (revision === savedSearchRevision) savedSearchStatus('טעינת החיפושים השמורים נכשלה.');
+    }
+  }
+
+  async function writeSavedSearch(change) {
+    if (editingSavedSearches) return;
+    editingSavedSearches = true;
+    ++savedSearchRevision;
+    savedSearchStatus('שומר שינויים…');
+    const update = async () => {
+      const items = await readSavedSearches();
+      const next = change(items);
+      if (!next) return;
+      const data = { version: 1, items: next };
+      if (next.length > 40 || new Blob([JSON.stringify(data)]).size > 240 * 1024) {
+        savedSearchStatus('אין מספיק מקום לשמירה. אפשר למחוק חיפוש שמור ישן.');
+        return;
+      }
+      const ok = unwrapHostResponse(await window.Otzaria.call('storage.set', { key: CONTENT_SAVED_KEY, value: data }));
+      if (ok === false) throw new Error('Storage rejected');
+      ++savedSearchRevision;
+      renderSavedSearches(next);
+      searchUI('save-name').value = '';
+      notifyHomeTabs(CONTENT_SAVED_KEY);
+    };
+    try {
+      if (window.isSecureContext && location.origin !== 'null' && navigator.locks) {
+        await navigator.locks.request('book-home:saved-searches', update);
+      } else await update();
+    } catch {
+      savedSearchStatus('השמירה נכשלה. נסה שוב.');
+    } finally { editingSavedSearches = false; }
+  }
+
+  function saveSearchPreset(scopeOnly) {
+    const query = contentSearchInput.value.trim();
+    const name = searchUI('save-name').value.trim() || (scopeOnly ? '' : query.slice(0, 60));
+    if (!scopeOnly && !query) return savedSearchStatus('יש להזין מילות חיפוש תחילה.');
+    const settings = readContentSettingsFromForm();
+    if (scopeOnly && !contentSearchHasScope(settings)) return savedSearchStatus('בחר ספרים או מסננים לשמירת היקף.');
+    if (!name) { searchUI('save-name').focus(); return savedSearchStatus('נא להזין שם לשמירה.'); }
+    const entry = scopeOnly
+      ? { name, scopeOnly, scope: settings.scope, facets: settings.facets }
+      : { name, scopeOnly, query, settings, words: ensurePerQueryState() };
+    const snapshot = cloneData(entry);
+    return writeSavedSearch((items) => {
+      if (items.some((item) => item.name === name && item.scopeOnly === scopeOnly)) {
+        savedSearchStatus('השם כבר קיים. בחר שם אחר.');
+        return null;
+      }
+      return [snapshot, ...items];
+    });
+  }
+
+  function applySearchPreset(item) {
+    const saved = cloneData(item);
+    if (saved.scopeOnly) {
+      contentScope = normalizeContentScope(saved.scope);
+      contentSettingElements.facets.value = saved.facets || '';
+      renderContentScope();
+    } else {
+      contentSearchInput.value = saved.query;
+      contentPerQueryState = saved.words;
+      applyContentSettingsToForm(saved.settings);
+    }
+    contentSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    void saveContentSearchSettings();
+    searchUI('saved').open = false;
+    // Applying is deliberately separate from submitting, especially for Regex.
+    contentSearchInput.focus();
+  }
+
+  function renderSavedSearches(items) {
+    const list = searchUI('saved-list');
+    list.replaceChildren();
+    savedSearchStatus(items.length ? '' : 'אין עדיין חיפושים או היקפים שמורים.');
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'content-history-row';
+      const choose = document.createElement('button');
+      choose.type = 'button';
+      choose.className = 'content-history-query';
+      choose.dataset.i18nSkip = '';
+      choose.textContent = t(item.scopeOnly ? 'היקף' : 'חיפוש') + ' · ' + item.name;
+      choose.title = item.query || item.name;
+      choose.addEventListener('click', () => applySearchPreset(item));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'content-history-delete';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', t('מחק מהשמורים') + ' ' + item.name);
+      remove.addEventListener('click', () => {
+        if (remove.dataset.confirm !== 'yes') {
+          remove.dataset.confirm = 'yes';
+          remove.textContent = '✓';
+          remove.setAttribute('aria-label', t('אישור מחיקה'));
+          savedSearchStatus('לחץ שוב לאישור מחיקה.');
+          remove.addEventListener('blur', () => {
+            remove.textContent = '×';
+            remove.dataset.confirm = '';
+            remove.setAttribute('aria-label', t('מחק מהשמורים') + ' ' + item.name);
+            savedSearchStatus('');
+          }, { once: true });
+          return;
+        }
+        void writeSavedSearch((all) => all.filter((entry) => entry.name !== item.name || entry.scopeOnly !== item.scopeOnly));
+      });
+      row.append(choose, remove);
+      list.append(row);
+    }
+  }
+
+  searchUI('saved').addEventListener('toggle', () => {
+    if (searchUI('saved').open) void refreshSavedSearches();
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key === CONTENT_SAVED_KEY + ':changed' && searchUI('saved').open) void refreshSavedSearches();
+  });
+  searchUI('save-name').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      void saveSearchPreset(false);
+    }
+  });
+  searchUI('save-query').addEventListener('click', () => void saveSearchPreset(false));
+  searchUI('save-scope').addEventListener('click', () => void saveSearchPreset(true));
+  searchUI('apply-search').addEventListener('click', () => {
+    closeContentSettingsFromKeyboard();
+    void submitHomeContentSearch();
+  });
+
   function normalizeContentSearchHistory(value) {
     const entries = Array.isArray(value?.queries) ? value.queries : Array.isArray(value) ? value : [];
     const seen = new Set();
@@ -1429,6 +1634,7 @@
       choose.textContent = query;
       choose.addEventListener('click', () => {
         contentSearchInput.value = query;
+        updateContentSettingsAvailability();
         contentSearchClearButton.classList.remove('hidden');
         closeContentSearchHistory();
         void submitHomeContentSearch();
@@ -1519,6 +1725,7 @@
     if (settings.mode === 'fuzzy') {
       payload.distance = Math.min(contentSearchCapabilities.fuzzyMaxDistance, settings.distance);
     } else if (settings.mode === 'exact') {
+      payload.distance = settings.distance;
       if (Object.keys(options).length) payload.options = options;
     } else if (settings.mode === 'advanced') {
       payload.distance = Math.min(30, settings.distance);
@@ -1529,10 +1736,10 @@
 
       const state = ensurePerQueryState();
       if (state.positive.query === query) {
-        const wordOptions = Object.fromEntries(Object.entries(state.positive.wordOptions).map(([key, value]) => [key, compactTrueMap(value)]).filter(([, value]) => Object.keys(value).length));
+        const wordOptions = Object.fromEntries(Object.entries(state.positive.wordOptions).map(([key, value]) => [key, legalWordOverrides(value)]).filter(([, value]) => Object.keys(value).length));
         if (Object.keys(wordOptions).length) payload.wordOptions = wordOptions;
         if (Object.keys(state.positive.alternativeWords).length) payload.alternativeWords = cloneData(state.positive.alternativeWords);
-        if (Object.keys(state.positive.customSpacing).length) payload.customSpacing = { ...state.positive.customSpacing };
+        if (settings.wordMatchMode === 'all' && settings.proximityScope === 'wordDistance' && Object.keys(state.positive.customSpacing).length) payload.customSpacing = { ...state.positive.customSpacing };
       }
 
       if (settings.negativeQuery) {
@@ -1542,10 +1749,10 @@
         const negativeOptions = Object.fromEntries(Object.entries(settings.negativeOptions || {}).filter(([key, value]) => value && (availableContentWordOptions.advanced || []).includes(key)));
         if (Object.keys(negativeOptions).length) payload.negativeOptions = negativeOptions;
         if (state.negative.query === settings.negativeQuery) {
-          const negativeWordOptions = Object.fromEntries(Object.entries(state.negative.wordOptions).map(([key, value]) => [key, compactTrueMap(value)]).filter(([, value]) => Object.keys(value).length));
+          const negativeWordOptions = Object.fromEntries(Object.entries(state.negative.wordOptions).map(([key, value]) => [key, legalWordOverrides(value)]).filter(([, value]) => Object.keys(value).length));
           if (Object.keys(negativeWordOptions).length) payload.negativeWordOptions = negativeWordOptions;
           if (Object.keys(state.negative.alternativeWords).length) payload.negativeAlternativeWords = cloneData(state.negative.alternativeWords);
-          if (Object.keys(state.negative.customSpacing).length) payload.negativeCustomSpacing = { ...state.negative.customSpacing };
+          if (settings.negativeProximityScope === 'wordDistance' && Object.keys(state.negative.customSpacing).length) payload.negativeCustomSpacing = { ...state.negative.customSpacing };
         }
       }
     }
@@ -1662,9 +1869,14 @@
     try {
       const cardScope = await refreshSelectedCardScopeIdentity();
       const settings = readContentSettingsFromForm();
-      const payload = nativeContentSearchHandoff(rawQuery, contentSearchPayload(rawQuery, 0, cardScope), settings);
+      const params = contentSearchPayload(rawQuery, 0, cardScope);
+      if (contentSearchOperation?.parentPage && contentSearchOperation.inputQuery === rawQuery) {
+        params.books = contentSearchOperation.basePayload.books;
+      }
+      const payload = nativeContentSearchHandoff(rawQuery, params, settings);
       const response = await window.Otzaria.call('reader.openSearchTab', payload);
       if (unwrapHostResponse(response) === false) throw new Error('reader.openSearchTab returned false');
+      void ensureContentSearchHistoryReady().then(() => rememberContentSearch(rawQuery));
       contentSearchStatus.textContent = settings.regexEnabled
         ? 'ביטוי Regex נפתח לעריכה באוצריא. בדוק את התחביר ואת הרגישות לאותיות לפני הפעלה; למנועים כללים שונים.'
         : 'החיפוש נפתח באוצריא עם ההיקף והאפשרויות הנתמכות. מיון וקיבוץ נקבעים בהגדרות אוצריא.';
@@ -1688,6 +1900,13 @@
     contentBookCountsVisibleLimit = 100;
     contentBookCountsPanel.classList.add('hidden');
     contentBookCountsPanel.open = false;
+    searchUI('filter-counts').value = '';
+    searchUI('action-feedback').textContent = '';
+    if (searchUI('preview').open) searchUI('preview').close();
+    searchUI('result-tools').classList.add('hidden');
+    searchUI('stop').classList.add('hidden');
+    searchUI('jump-wrap').classList.add('hidden');
+    searchUI('jump-go').classList.add('hidden');
     contentBookCountsList.replaceChildren();
     contentSearchLoadMore.classList.add('hidden');
     contentSearchPrevious.classList.add('hidden');
@@ -1710,7 +1929,205 @@
     if (Array.isArray(chunk.results)) target.pageResultCount += chunk.results.length;
   }
 
+  function resultPageCount() {
+    const op = contentSearchOperation;
+    const total = op?.localResults?.length ?? contentSearchMeta.groupCount ?? contentSearchMeta.total;
+    if (!op || !Number.isFinite(total)) return 0;
+    return Math.ceil(Math.min(total, contentSearchCapabilities.maxResultWindow) / op.pageSize);
+  }
+
+  function updateResultTools() {
+    const op = contentSearchOperation;
+    const busy = contentSearchResults.getAttribute('aria-busy') === 'true';
+    const canRead = Boolean(op?.pageResults.length && !busy);
+    const scoped = Boolean(op?.parentPage);
+    const pages = canRead && op.pageComplete ? resultPageCount() : 0;
+    searchUI('stop').classList.toggle('hidden', !busy);
+    searchUI('result-tools').classList.toggle('hidden', !canRead && !scoped && !op?.counting);
+    searchUI('return').classList.toggle('hidden', !scoped);
+    searchUI('focused-book').textContent = op?.focusedBook || '';
+    searchUI('copy-page').classList.toggle('hidden', !canRead);
+    searchUI('breakdown').classList.toggle('hidden', scoped || !op?.basePayload || op.localResults != null ||
+      !op.pageComplete || Boolean(contentSearchMeta.bookCounts.length) || (!canRead && !op.counting));
+    searchUI('breakdown').disabled = busy || Boolean(op?.counting);
+    searchUI('jump-wrap').classList.toggle('hidden', pages < 2);
+    searchUI('jump-go').classList.toggle('hidden', pages < 2);
+    if (pages > 1) {
+      searchUI('jump').max = String(pages);
+      searchUI('jump').value = String(1 + Math.floor(op.pageOffset / op.pageSize));
+      searchUI('jump').title = t('מספר עמוד') + ' (1–' + pages + ')';
+    }
+  }
+
+  function stopContentSearch() {
+    const operation = contentSearchOperation;
+    if (!operation || contentSearchResults.getAttribute('aria-busy') !== 'true') return;
+    if (operation.counting) {
+      operation.counting = false;
+      void cancelActiveContentSearch();
+      searchUI('action-feedback').textContent = t('הספירה נעצרה.');
+      return;
+    }
+    const kept = operation.pageResults.slice(0, contentSearchResults.childElementCount);
+    void cancelActiveContentSearch();
+    operation.pageResults = kept;
+    operation.pageComplete = false;
+    contentSearchMeta.truncated = true;
+    contentSearchStatus.textContent = t(kept.length ? 'החיפוש נעצר. מוצגות תוצאות חלקיות.' : 'החיפוש נעצר.');
+    searchUI('action-feedback').textContent = '';
+    updateContentSearchPagination();
+    contentSearchInput.focus({ preventScroll: true });
+  }
+
+  function jumpToPage() {
+    const op = contentSearchOperation;
+    const pages = resultPageCount();
+    if (!op?.pageComplete || pages < 2) return;
+    const page = contentInteger(searchUI('jump').value, 1, 1, pages);
+    searchUI('jump').value = String(page);
+    void navigateContentSearchPage(page - 1 - Math.floor(op.pageOffset / op.pageSize));
+  }
+
+  // Counts are requested only on demand unless explicitly enabled for all
+  // searches. Never load a full catalogue to populate the breakdown.
+  async function loadBookBreakdown() {
+    const op = contentSearchOperation;
+    if (!op?.basePayload || op.localResults || op.parentPage || !op.pageComplete || op.counting ||
+        contentSearchLoadingMore || pluginSuspended) return;
+    if (op.cancelled) { op.sequence = contentSearchSequence; op.cancelled = false; }
+    const sequence = op.sequence;
+    if (!isCurrentContentSearch(sequence)) return;
+    const feedback = searchUI('action-feedback');
+    feedback.textContent = t('סופר תוצאות לפי ספר…');
+    op.counting = true;
+    contentSearchResults.setAttribute('aria-busy', 'true');
+    updateContentSearchPagination();
+    try {
+      const { meta } = await collectSearchQueryPage({
+        ...op.basePayload, offset: 0, limit: 1, includeBookCounts: true
+      }, sequence);
+      if (!isCurrentContentSearch(sequence)) return;
+      if (meta.total != null && contentSearchMeta.total != null && meta.total !== contentSearchMeta.total) {
+        feedback.textContent = t('הספרייה השתנתה. יש להריץ שוב את החיפוש.');
+        return;
+      }
+      if (!meta.bookCounts.length) {
+        feedback.textContent = t('אוצריא לא החזירה ספירה לפי ספר.');
+        return;
+      }
+      op.requestedCounts = meta.bookCounts;
+      contentSearchMeta.bookCounts = meta.bookCounts;
+      contentBookCountsPanel.open = true;
+      renderContentBookCounts();
+      feedback.textContent = meta.truncated ? t('הספירה חלקית.') : '';
+      searchUI('filter-counts').focus({ preventScroll: true });
+    } catch {
+      if (isCurrentContentSearch(sequence)) feedback.textContent = t('לא ניתן לקבל כעת ספירה לפי ספר.');
+    } finally {
+      if (isCurrentContentSearch(sequence)) {
+        op.counting = false;
+        contentSearchResults.setAttribute('aria-busy', 'false');
+        updateContentSearchPagination();
+      }
+    }
+  }
+
+  function countBookIdentity(book) {
+    if (book.bookUid) return { bookUid: book.bookUid };
+    const id = numericBookId(book.id);
+    if (id === null && !book.bookId) return null;
+    return { ...(id === null ? { bookId: book.bookId } : { id }),
+      ...(book.source ? { source: book.source } : {}), ...(book.type ? { type: book.type } : {}) };
+  }
+
+  async function focusCountedBook(book) {
+    const original = contentSearchOperation;
+    const identity = countBookIdentity(book);
+    if (!identity || !original?.pageComplete || original.parentPage || original.localResults ||
+        !original.basePayload || original.counting || contentSearchLoadingMore) return;
+    const parentPage = {
+      query: original.query, payload: original.basePayload, rows: original.pageResults, meta: contentSearchMeta,
+      scroll: contentSearchResults.scrollTop, active: activeContentResultIndex, status: contentSearchStatus.textContent,
+      filter: searchUI('filter-counts').value, opened: contentBookCountsPanel.open, requestedCounts: original.requestedCounts
+    };
+    const op = newContentSearchOperation(original.inputQuery);
+    op.parentPage = parentPage;
+    op.focusedBook = book.title || book.bookId;
+    op.query = original.query;
+    op.pageSize = original.pageSize;
+    op.basePayload = freezeContentSearchPayload({
+      ...original.basePayload, books: [identity], offset: 0, includeBookCounts: false
+    });
+    contentSearchBasePayload = op.basePayload;
+    resetContentSearchMeta();
+    const sequence = op.sequence;
+    contentSearchStatus.textContent = t('מחפש בתוכן הספרים…');
+    contentSearchResults.setAttribute('aria-busy', 'true');
+    updateContentSearchPagination();
+    try {
+      await fetchContentSearchPage(0, sequence);
+      if (isCurrentContentSearch(sequence) && !op.pageResults.length) contentSearchStatus.textContent = t('לא נמצאו תוצאות בתוכן הספרים.');
+    } catch {
+      if (isCurrentContentSearch(sequence)) contentSearchStatus.textContent = t('החיפוש בספר נכשל. ניתן לחזור לכל התוצאות.');
+    } finally {
+      if (isCurrentContentSearch(sequence)) {
+        contentSearchResults.setAttribute('aria-busy', 'false');
+        updateContentSearchPagination();
+      }
+    }
+  }
+
+  async function returnToSearchResults() {
+    const focused = contentSearchOperation;
+    const page = focused?.parentPage;
+    if (!page) return;
+    const op = newContentSearchOperation(focused.inputQuery);
+    const sequence = op.sequence;
+    op.query = page.query;
+    op.basePayload = contentSearchBasePayload = page.payload;
+    op.pageSize = focused.pageSize;
+    op.requestedCounts = page.requestedCounts;
+    resetContentSearchMeta();
+    prepareContentSearchPage(page.meta.offset, page.meta);
+    queueContentSearchResults(page.rows, sequence, null);
+    op.pageComplete = true;
+    saveContentSearchPage(op, page.meta);
+    contentSearchResults.setAttribute('aria-busy', 'true');
+    await waitForContentSearchRender(sequence);
+    if (!isCurrentContentSearch(sequence)) return;
+    contentSearchResults.setAttribute('aria-busy', 'false');
+    searchUI('filter-counts').value = page.filter;
+    contentBookCountsPanel.open = page.opened;
+    contentSearchResults.scrollTop = page.scroll;
+    activeContentResultIndex = syncComboboxActiveOption(contentSearchInput, contentSearchResults, page.active, 'content-result-option');
+    renderContentSearchMeta();
+    contentSearchStatus.textContent = page.status;
+  }
+
+  searchUI('return').addEventListener('click', () => void returnToSearchResults());
+  searchUI('breakdown').addEventListener('click', () => void loadBookBreakdown());
+  searchUI('filter-counts').addEventListener('input', () => {
+    contentBookCountsVisibleLimit = 100;
+    renderContentBookCounts();
+  });
+  searchUI('filter-counts').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    contentBookCountsList.querySelector('button.content-search-book-count-row:not(:disabled)')?.click();
+  });
+  searchUI('stop').addEventListener('click', stopContentSearch);
+  searchUI('copy-page').addEventListener('click', () => {
+    if (contentSearchOperation) void copySearchRows(contentSearchOperation.pageResults, searchUI('action-feedback'));
+  });
+  searchUI('jump-go').addEventListener('click', jumpToPage);
+  searchUI('jump').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); jumpToPage(); }
+  });
+
   function renderContentBookCounts() {
+    if (contentSearchOperation?.requestedCounts && !contentSearchMeta.bookCounts.length) {
+      contentSearchMeta.bookCounts = contentSearchOperation.requestedCounts;
+    }
     const counts = Array.isArray(contentSearchMeta.bookCounts) ? contentSearchMeta.bookCounts : [];
     contentBookCountsPanel.classList.toggle('hidden', !counts.length);
     if (!counts.length) { contentBookCountsList.replaceChildren(); return; }
@@ -1718,12 +2135,17 @@
     // Closed details do not sort or construct rows. Only the visible slice is
     // materialized even after the user opens a very large count breakdown.
     if (!contentBookCountsPanel.open) return;
-    const ordered = counts.filter((entry) => Number(entry?.count) > 0).sort((a, b) =>
+    const filter = normalizeSearchText(searchUI('filter-counts').value);
+    const ordered = counts.filter((entry) => Number(entry?.count) > 0 &&
+      (!filter || normalizeSearchText(entry.title || entry.bookId || '').includes(filter))).sort((a, b) =>
       Number(b.count) - Number(a.count) || String(a.title || a.bookId || '').localeCompare(String(b.title || b.bookId || ''), uiLocale()));
     const fragment = document.createDocumentFragment();
     for (const entry of ordered.slice(0, contentBookCountsVisibleLimit)) {
-      const row = document.createElement('div');
+      const row = document.createElement('button');
+      row.type = 'button';
       row.className = 'content-search-book-count-row';
+      row.disabled = !countBookIdentity(entry) || !contentSearchOperation?.basePayload;
+      row.addEventListener('click', () => void focusCountedBook(entry));
       const title = document.createElement('span');
       title.dataset.i18nSkip = '';
       title.textContent = String(entry.title || entry.bookId || 'ספר');
@@ -1740,6 +2162,7 @@
       more.addEventListener('click', () => { contentBookCountsVisibleLimit += 100; renderContentBookCounts(); });
       fragment.append(more);
     }
+    if (!ordered.length) fragment.append(t('לא נמצאו ספרים תואמים.'));
     contentBookCountsList.replaceChildren(fragment);
   }
 
@@ -1767,13 +2190,14 @@
 
   function updateContentSearchPagination() {
     const operation = contentSearchOperation;
+    updateResultTools();
     const canNext = contentSearchCanLoadNext();
     const canPrevious = Boolean(operation && operation.pageOffset > 0 && operation.pageComplete);
     contentSearchLoadMore.classList.toggle('hidden', !canNext);
     contentSearchPrevious.classList.toggle('hidden', !canPrevious);
     const changedQuery = operation && contentSearchInput.value.trim() !== operation.inputQuery;
-    contentSearchLoadMore.disabled = contentSearchLoadingMore || !canNext || Boolean(changedQuery);
-    contentSearchPrevious.disabled = contentSearchLoadingMore || !canPrevious || Boolean(changedQuery);
+    contentSearchLoadMore.disabled = Boolean(operation?.counting) || contentSearchLoadingMore || !canNext || Boolean(changedQuery);
+    contentSearchPrevious.disabled = Boolean(operation?.counting) || contentSearchLoadingMore || !canPrevious || Boolean(changedQuery);
     const count = operation?.pageResults.length || 0;
     contentSearchPageStatus.textContent = count
       ? `עמוד ${Math.floor(operation.pageOffset / operation.pageSize) + 1} · ${count} תוצאות בעמוד`
@@ -1801,6 +2225,145 @@
       result?.matchOffset ?? null
     ]);
   }
+
+  async function openSearchResult(result, button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    const resultSearchPayload = result.openSearchPayload || contentSearchBasePayload;
+    const resultSearchQuery = String(
+      result.openSearchQuery ?? resultSearchPayload?.query ?? (contentSearchEffectiveQuery || contentSearchInput.value || '')
+    ).trim();
+    const payload = {
+      index: Math.max(0, Number(result.index) || 0),
+      // Match the table-search plugin's native opening path: the exact
+      // engine result index plus the exact query text that produced it.
+      // Otzaria owns the reader's search-result highlighting.
+      ...(resultSearchQuery ? { searchQuery: resultSearchQuery } : {}),
+      navigateToPositionIfReused: true
+    };
+    const stableBookUid = String(result.bookUid || '').trim();
+    const id = numericBookId(result.id);
+    const resolvedBookId = String(result.bookId || result.book || '').trim();
+    if (stableBookUid) payload.bookUid = stableBookUid;
+    else {
+      if (id !== null) payload.id = id;
+      if (resolvedBookId) payload.bookId = resolvedBookId;
+    }
+    if (result.type) payload.type = result.type;
+    if (result.source) payload.source = result.source;
+    try {
+      const response = await window.Otzaria.call('reader.openBook', payload);
+      if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
+      if (searchUI('preview').open) searchUI('preview').close();
+      closeContentSearchHistory();
+      await closeHomeAfterNavigation();
+    } catch (error) {
+      (searchUI('preview').open ? searchUI('preview-feedback') : contentSearchStatus).textContent = t('לא ניתן לפתוח את התוצאה.');
+      console.error('[home-page] Content search result could not be opened', error);
+    } finally {
+      button.disabled = false;
+    }
+
+  }
+
+  function resultText(result) {
+    if (result.error === 'forbidden') return '';
+    return stripSearchDisplayMarkup(result.text || '');
+  }
+
+  function resultSource(result) {
+    return [result.book || result.bookId, stripSearchDisplayMarkup(result.reference || result.categoryPath || '')]
+      .filter(Boolean).join(' · ');
+  }
+
+  function renderSearchSnippet(node, hit) {
+    const text = resultText(hit);
+    if (!text) {
+      node.removeAttribute('data-i18n-skip');
+      node.textContent = t(hit.error === 'forbidden' ? 'התצוגה המקדימה מוגבלת בספר זה.' : 'אין תצוגה מקדימה. ניתן לפתוח את המקור.');
+      return;
+    }
+    node.dataset.i18nSkip = '';
+    const query = hit.highlightQuery ?? hit.openSearchPayload?.query ?? (contentSearchEffectiveQuery || contentSearchInput.value);
+    appendHighlightedSearchText(node, text, query, hit.openSearchPayload);
+  }
+
+  async function copySearchRows(rows, feedback) {
+    const content = rows.map((hit) => [resultSource(hit), resultText(hit)].filter(Boolean).join('\n')).join('\n\n');
+    if (!content) return;
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(content);
+      else {
+        // Some Windows WebViews lack the async clipboard API on local pages.
+        const area = document.createElement('textarea');
+        const focus = document.activeElement;
+        area.className = 'search-copy-buffer';
+        area.value = content;
+        (feedback.closest('dialog') || document.body).append(area);
+        try {
+          area.select();
+          if (!document.execCommand('copy')) throw new Error('Copy refused');
+        } finally { area.remove(); focus?.focus({ preventScroll: true }); }
+      }
+      feedback.textContent = t('הועתק ללוח');
+    } catch { feedback.textContent = t('ההעתקה ללוח לא זמינה.'); }
+  }
+
+  let previewIndex = -1;
+  function previewSearchResult(index) {
+    const rows = contentSearchOperation?.pageResults || [];
+    const result = rows[index];
+    if (!result) return;
+    const dialog = searchUI('preview');
+    previewIndex = index;
+    searchUI('preview-title').textContent = result.book || result.bookId || t('ספר');
+    searchUI('preview-ref').textContent = [result.categoryPath, stripSearchDisplayMarkup(result.reference)]
+      .filter(Boolean).join(' · ');
+    searchUI('preview-number').textContent = (index + 1) + ' / ' + rows.length;
+    searchUI('preview-prev').disabled = index === 0;
+    searchUI('preview-next').disabled = index === rows.length - 1;
+    searchUI('preview-feedback').textContent = '';
+    searchUI('preview-copy').disabled = !resultText(result);
+    renderSearchSnippet(searchUI('preview-text'), result);
+    const locations = searchUI('location-list');
+    locations.replaceChildren();
+    for (const sibling of Array.isArray(result.merged) ? result.merged : []) {
+      const place = document.createElement('button');
+      place.className = 'search-place';
+      place.type = 'button';
+      place.dataset.i18nSkip = '';
+      place.textContent = resultSource(sibling);
+      place.addEventListener('click', () => void openSearchResult({
+        ...sibling, openSearchPayload: result.openSearchPayload, openSearchQuery: result.openSearchQuery
+      }, place));
+      locations.append(place);
+    }
+    searchUI('locations').classList.toggle('hidden', !locations.childElementCount);
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector('.search-preview-body').scrollTop = 0;
+  }
+
+  searchUI('preview-close').addEventListener('click', () => searchUI('preview').close());
+  searchUI('preview').addEventListener('close', () => {
+    searchUI('location-list').replaceChildren();
+    searchUI('preview-text').replaceChildren();
+    previewIndex = -1;
+  });
+  searchUI('preview-prev').addEventListener('click', () => previewSearchResult(previewIndex - 1));
+  searchUI('preview-next').addEventListener('click', () => previewSearchResult(previewIndex + 1));
+  searchUI('preview-open').addEventListener('click', (event) => {
+    const result = contentSearchOperation?.pageResults[previewIndex];
+    if (result) void openSearchResult(result, event.currentTarget);
+  });
+  searchUI('preview-copy').addEventListener('click', () => {
+    const result = contentSearchOperation?.pageResults[previewIndex];
+    if (result) void copySearchRows([result], searchUI('preview-feedback'));
+  });
+  searchUI('preview').addEventListener('keydown', (event) => {
+    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+    event.preventDefault();
+    previewSearchResult(previewIndex + (event.key === 'PageDown' ? 1 : -1));
+  });
 
   function appendContentResults(found) {
     const fragment = document.createDocumentFragment();
@@ -1832,49 +2395,28 @@
       snippet.className = 'content-result-snippet';
       snippet.dataset.i18nSkip = '';
       ref.dataset.i18nSkip = '';
-      appendHighlightedSearchText(
-        snippet,
-        stripSearchDisplayMarkup(result.text || ''),
-        result.highlightQuery ?? (contentSearchEffectiveQuery || contentSearchInput.value)
-      );
+      title.dataset.i18nSkip = '';
+      renderSearchSnippet(snippet, result);
       button.append(meta, snippet);
-      button.addEventListener('click', async () => {
-        button.disabled = true;
-        const resultSearchPayload = result.openSearchPayload || contentSearchBasePayload;
-        const resultSearchQuery = String(
-          result.openSearchQuery ?? resultSearchPayload?.query ?? (contentSearchEffectiveQuery || contentSearchInput.value || '')
-        ).trim();
-        const payload = {
-          index: Math.max(0, Number(result.index) || 0),
-          // Match the table-search plugin's native opening path: the exact
-          // engine result index plus the exact query text that produced it.
-          // Otzaria owns the reader's search-result highlighting.
-          ...(resultSearchQuery ? { searchQuery: resultSearchQuery } : {}),
-          navigateToPositionIfReused: true
-        };
-        const stableBookUid = String(result.bookUid || '').trim();
-        const id = numericBookId(result.id);
-        const resolvedBookId = String(result.bookId || result.book || '').trim();
-        if (stableBookUid) payload.bookUid = stableBookUid;
-        else {
-          if (id !== null) payload.id = id;
-          if (resolvedBookId) payload.bookId = resolvedBookId;
-        }
-        if (result.type) payload.type = result.type;
-        if (result.source) payload.source = result.source;
-        try {
-          const response = await window.Otzaria.call('reader.openBook', payload);
-          if (unwrapHostResponse(response) !== true) throw new Error('reader.openBook returned false');
-          closeContentSearchHistory();
-          await closeHomeAfterNavigation();
-        } catch (error) {
-          contentSearchStatus.textContent = 'לא ניתן לפתוח את התוצאה.';
-          console.error('[home-page] Content search result could not be opened', error);
-        } finally {
-          button.disabled = false;
-        }
-      });
-      fragment.append(button);
+      button.addEventListener('click', () => void openSearchResult(result, button));
+      const row = document.createElement('div');
+      row.className = 'content-hit-row';
+      row.setAttribute('role', 'presentation');
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      preview.className = 'search-preview-trigger';
+      preview.dataset.comboboxAction = '';
+      preview.setAttribute('aria-haspopup', 'dialog');
+      preview.setAttribute('aria-label', t('תצוגה מקדימה ומקורות') + ' · ' + resultSource(result));
+      preview.title = t('תצוגה מקדימה ומקורות') + ' (F4)';
+      const position = contentSearchResults.childElementCount + fragment.childElementCount;
+      const show = () => previewSearchResult(position);
+      preview.addEventListener('click', show);
+      if (result.merged?.length && meta.querySelector('.content-result-merged-count')) {
+        preview.append(meta.querySelector('.content-result-merged-count'));
+      }
+      row.append(button, preview);
+      fragment.append(row);
     }
     contentSearchResults.append(fragment);
     contentSearchResults.classList.toggle('hidden', !contentSearchResults.children.length);
@@ -1890,23 +2432,26 @@
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function appendHighlightedSearchText(container, text, query) {
+  function appendHighlightedSearchText(container, text, query, payload) {
     container.replaceChildren();
-    const cacheKey = String(query || '');
+    // Never evaluate the user's Regex on the UI thread. All matches below
+    // are literal words, including alternatives, from the submitted search.
+    const alternatives = payload?.alternativeWords || {};
+    const cacheKey = JSON.stringify([query, alternatives]);
     let pattern = contentHighlightPlans.get(cacheKey);
     if (pattern === undefined) {
-    const words = [...new Set(
-      cacheKey
-        .normalize('NFKC')
-        .replace(/[״”]/gu, '"')
-        .replace(/[׳’]/gu, "'")
-        .split(/\s+/)
-        .map((word) => word.trim())
-        .filter(Boolean)
-    )].sort((left, right) => right.length - left.length);
-    pattern = words.length ? new RegExp(`(${words.map(escapeSearchRegExp).join('|')})`, 'giu') : null;
-    contentHighlightPlans.set(cacheKey, pattern);
-    if (contentHighlightPlans.size > 16) contentHighlightPlans.delete(contentHighlightPlans.keys().next().value);
+      const terms = [query, ...Object.values(alternatives).flat()];
+      const words = [...new Set(terms.flatMap(splitSearchWords).map(word =>
+        word.replace(/\p{M}/gu, '')).filter(word => word && word.length <= 128))];
+      const literal = (word) => Array.from(word, ch => {
+        if (ch === '"') return '(?:["״“”]|[\\x27׳]{2})';
+        if (ch === "'") return '[\\x27׳‘’]';
+        return escapeSearchRegExp(ch) + (/[\u05d0-\u05ea]/u.test(ch) ? '\\p{M}*' : '');
+      }).join('');
+      const pieces = words.sort((a,b) => b.length - a.length).slice(0, 128).map(literal);
+      pattern = pieces.length ? new RegExp(pieces.join('|'), 'giu') : null;
+      contentHighlightPlans.set(cacheKey, pattern);
+      if (contentHighlightPlans.size > 16) contentHighlightPlans.delete(contentHighlightPlans.keys().next().value);
     }
     if (!pattern) { container.textContent = text; return; }
     pattern.lastIndex = 0;
@@ -2700,6 +3245,7 @@
     resetContentSearchMeta();
     prepareContentSearchPage(0, contentSearchMeta);
     contentSearchResults.setAttribute('aria-busy', String(Boolean(query)));
+    updateResultTools();
     if (!query) { contentSearchStatus.textContent = ''; return; }
     contentSearchStatus.textContent = 'מחפש בתוכן הספרים…';
     try {
@@ -2778,7 +3324,7 @@
 
   async function navigateContentSearchPage(direction) {
     const operation = contentSearchOperation;
-    if (!operation || contentSearchLoadingMore || pluginSuspended || document.visibilityState === 'hidden' ||
+    if (!operation || operation.counting || contentSearchLoadingMore || pluginSuspended || document.visibilityState === 'hidden' ||
         contentSearchInput.value.trim() !== operation.inputQuery) return;
     if (direction > 0 && !contentSearchCanLoadNext()) return;
     const offset = Math.max(0, operation.pageOffset + direction * operation.pageSize);
@@ -7842,6 +8388,7 @@
     contentSearchSequence += 1;
     const operation = contentSearchOperation;
     if (operation) {
+      operation.counting = false;
       operation.cancelled = true;
       for (const timer of operation.timers) clearTimeout(timer);
       operation.timers.clear();
@@ -8875,7 +9422,23 @@
   });
 
   contentSearchInput.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented || event.altKey) return;
+    if (event.defaultPrevented || event.isComposing) return;
+    if (event.key === 'F4' && !event.altKey && contentSearchOperation?.pageResults.length) {
+      event.preventDefault();
+      previewSearchResult(Math.max(activeContentResultIndex, 0));
+      return;
+    }
+    if (event.altKey) return;
+    if (event.key === 'Escape' && contentSearchResults.getAttribute('aria-busy') === 'true') {
+      event.preventDefault();
+      stopContentSearch();
+      return;
+    }
+    if (event.ctrlKey && contentSearchOperation?.pageComplete && (event.key === 'PageDown' || event.key === 'PageUp')) {
+      event.preventDefault();
+      void navigateContentSearchPage(event.key === 'PageDown' ? 1 : -1);
+      return;
+    }
     const navigation = handleComboboxNavigation(
       event,
       contentSearchInput,

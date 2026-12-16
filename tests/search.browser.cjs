@@ -139,10 +139,77 @@ const server = http.createServer((req,res)=>{
   assert.equal(valid.limit,200);
   await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false');
   await page.screenshot({path:path.join(artifacts,'search-ui.png'),fullPage:true});
+  // Exercise the packaged search UI with real keyboard and mouse events.
+  await page.goto(address);
+  await page.evaluate(()=>{
+   const call=window.Otzaria.call.bind(window.Otzaria);
+   const stored=new Map();
+   window.Otzaria.call=(method,payload={})=>{
+    if(method==='storage.get' && stored.has(payload.key))return Promise.resolve(stored.get(payload.key));
+    if(method==='storage.set'){stored.set(payload.key,structuredClone(payload.value));return Promise.resolve(true);}
+    if(method!=='search.query')return call(method,payload);
+    window.__calls.push({method,payload});
+    const loc={bookUid:'alt-uid',book:'משנה תורה',reference:'הלכות שבת, פרק ב',index:92};
+    const rows=[
+      {bookUid:'shabbat',book:'משנה שבת',reference:'פרק א, משנה א',index:1,text:'יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.',mergedCount:2,merged:[loc]},
+      {bookUid:'berachot',book:'תלמוד בבלי, ברכות',reference:'דף כ ע״ב',index:17,text:'זכור את יום השבת לקדשו.'},
+      {bookUid:'rambam',book:'משנה תורה',reference:'הלכות שבת, פרק ל',index:21,text:'ארבעה דברים נאמרו בשבת, שנים מן התורה ושנים מדברי סופרים.'}
+    ];
+    return {[Symbol.asyncIterator]:async function*(){
+     const found=payload.books ? rows.filter(r=>r.bookUid===payload.books[0].bookUid) : rows;
+     yield {results:found.slice(0,payload.limit),total:found.length,limit:payload.limit,offset:0,
+      bookCounts:payload.includeBookCounts?rows.map(r=>({bookUid:r.bookUid,title:r.book,count:1})):undefined};
+    }};
+   };
+  });
+  await page.fill('#content-search','שבת');
+  await page.press('#content-search','Enter');
+  await page.waitForSelector('#content-breakdown');
+  await page.screenshot({path:path.join(artifacts,'search-enhanced.png')});
+  assert.equal(await page.locator('.content-result').count(),3);
+  await page.focus('#content-search');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('F4');
+  await page.waitForSelector('#content-preview[open]');
+  assert.equal(await page.locator('#content-preview-text .content-search-highlight').count(),1);
+  await page.screenshot({path:path.join(artifacts,'search-preview.png')});
+  await page.click('#content-preview-next');
+  assert.equal(await page.locator('#content-preview-title').textContent(),'תלמוד בבלי, ברכות');
+  await page.click('#content-preview-prev');
+  await page.click('#content-location-list button');
+  await page.waitForFunction(()=>window.__calls.some(x=>x.method==='reader.openBook'&&x.payload.bookUid==='alt-uid'&&x.payload.index===92));
+  await page.click('#content-breakdown');
+  await page.fill('#content-filter-counts','ברכות');
+  await page.click('.content-search-book-count-row');
+  await page.waitForFunction(()=>document.querySelectorAll('.content-result').length===1);
+  await page.click('#content-return');
+  await page.waitForFunction(()=>document.querySelectorAll('.content-result').length===3);
+  assert.equal(await page.inputValue('#content-filter-counts'),'ברכות');
+  await page.fill('#content-search','שבת קודש');
+  await page.click('#content-search-settings-button');
+  await page.click('#content-search-mode [data-mode=advanced]');
+  await page.click('#content-saved summary');
+  await page.fill('#content-save-name','לימוד שבועי');
+  await page.click('#content-save-query');
+  await page.waitForSelector('#content-saved-list .content-history-query');
+  await page.screenshot({path:path.join(artifacts,'search-settings.png')});
+  await page.click('#content-search-settings-button');
+  await page.fill('#content-search','אחר');
+  await page.click('#content-search-settings-button');
+  await page.click('#content-saved-list .content-history-query');
+  assert.equal(await page.inputValue('#content-search'),'שבת קודש');
+  await page.click('#content-apply-search');
+  await page.waitForSelector('#content-breakdown');
+  await page.setViewportSize({width:360,height:630});
+  await page.locator('.search-preview-trigger').first().click();
+  await page.waitForSelector('#content-preview[open]');
+  assert.ok(await page.locator('#content-preview').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.screenshot({path:path.join(artifacts,'search-mobile.png')});
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors,[]);
   const report={browser:browser.version(),suite:'packaged-page-search',sourceRoot:path.basename(root),passed:true,
    scenarios:['10000-hits-demand-pages','max100-live-rows-default','eviction-and-back','keyboard-active-descendant','reader-return','cancel-pending-stream',
-    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','settings-reset-to-unfiltered-search','enter-with-invalid-hidden-settings'],diagnostics};
+    'native-handoff-contract','local-regex-worker','cross-retrieval-boundary','line-index-and-opening','catastrophic-regex-terminated','opaque-file-origin-regex-worker','settings-reset-to-unfiltered-search','enter-with-invalid-hidden-settings','preview-and-merged-sources','book-breakdown-and-return','saved-search','mobile-dialog'],diagnostics};
   fs.writeFileSync(path.join(artifacts,'search-browser.json'),JSON.stringify(report,null,2)+'\n');
   process.stdout.write(JSON.stringify({suite:report.suite,passed:true,browser:report.browser,scenarios:report.scenarios.length})+'\n');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

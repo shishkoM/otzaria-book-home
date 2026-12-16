@@ -10,6 +10,7 @@ const source = fs.readFileSync(path.join(root, 'script.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const exposed = `
 window.__searchTest = {
+ loadBookBreakdown, focusCountedBook, returnToSearchResults,
  runContentSearch, openNativeContentSearch, nativeContentSearchHandoff, clearContentSearch, cancelActiveContentSearch, navigateContentSearchPage,
  resumeContentSearchPresentation, collectSearchQueryPage, newContentSearchOperation,
  queueContentSearchResults, waitForContentSearchRender, flushContentSearchRenderQueue,
@@ -507,4 +508,128 @@ test('actual registered native plus handler opens further home tabs and direct U
  h.w.document.getElementById('open-new-home').click();
  assert.equal(h.calls.filter(c=>c.method==='plugin.openSelf').length,3);
  await settle();
+});
+
+test('distance in exact mode survives direct handoff, including any word order', t=>{
+ const h=setup(t);
+ h.api.applyContentSettingsToForm({mode:'exact',distance:7,anyOrder:true});
+ h.query('שבת קודש');
+ const p=h.api.contentSearchPayload('שבת קודש');
+ assert.equal(p.distance,7);
+ const native=h.api.nativeContentSearchHandoff(p.query,p,h.api.readContentSettingsFromForm());
+ assert.equal(native.settings.distance,7);
+ assert.equal(native.settings.anyOrder,true);
+});
+
+test('positive and negative words retain their own settings across edits and saved searches',async t=>{
+ const storage=new Map();
+ const h=setup(t,{'storage.get':({key})=>storage.get(key),'storage.set':({key,value})=>{storage.set(key,value);return true;}});
+ const d=h.w.document;
+ const input=(el,value)=>{el.value=value;el.dispatchEvent(new h.w.Event('input',{bubbles:true}));};
+ h.query('שַׁבָּת קודש');
+ h.api.applyContentSettingsToForm({mode:'advanced',negativeQuery:'ערב שבת',scope:{authors:['מחבר']},
+   optionsByMode:{advanced:{'קידומות':true,'סיומות':true}}});
+ d.querySelector('#content-search-settings-button').click(); await settle();
+ assert.equal(d.querySelectorAll('#content-per-word-options .content-word-card').length,2);
+ const chips=[...d.querySelectorAll('#content-per-word-options .content-word-card:first-child .content-option-chip')];
+ chips.find(c=>c.textContent==='קידומות').click();
+ input(d.querySelector('#content-per-word-options input[type=text]'),'מועד, חג, חג');
+ input(d.querySelector('#content-per-word-options input[type=number]'),'3');
+ input(d.querySelector('#content-negative-per-word-options input[type=text]'),'ליל');
+ input(d.querySelector('#content-search'),'יום שַׁבָּת קודש');
+ const query=d.querySelector('#content-search').value;
+ const parsed=h.api.contentSearchPayload(query);
+ assert.equal(parsed.alternativeWords[1].join(','),'מועד,חג');
+ assert.equal(parsed.customSpacing['1-2'],'3');
+ assert.equal(parsed.negativeAlternativeWords[0][0],'ליל');
+ const override=Object.values(parsed.wordOptions)[0];
+ assert.equal(override['קידומות'],false);
+ assert.equal(override['סיומות'],true);
+ d.querySelector('#content-save-name').value='פעם שנייה';
+ d.querySelector('#content-save-query').click();await settle();
+ assert.equal(d.querySelectorAll('#content-saved-list .content-history-query').length,1);
+ d.querySelector('#content-reset-settings').click();h.query('חדש');
+ d.querySelector('#content-saved-list .content-history-query').click();
+ assert.equal(d.querySelector('#content-search').value,query);
+ assert.deepEqual(JSON.parse(JSON.stringify(h.api.contentSearchPayload(query))), JSON.parse(JSON.stringify(parsed)));
+ assert.equal(h.calls.filter(c=>c.method==='search.query').length,0);
+ input(d.querySelector('#content-search'),'יום שַׁבָּת של קודש');
+ assert.equal(h.api.contentSearchPayload('יום שַׁבָּת של קודש').customSpacing,undefined);
+});
+
+test('a named scope changes only the book selection, failed storage writes do not publish a preset', async t=>{
+ let fail=false;
+ const h=setup(t,{'storage.set':()=>!fail});
+ const d=h.w.document;
+ h.api.applyContentSettingsToForm({scope:{books:[{bookUid:'a',title:'ספר'}]}});
+ d.querySelector('#content-save-name').value='ספר שלי';
+ d.querySelector('#content-save-scope').click();await settle();
+ h.query('מילה אחרת');
+ h.api.applyContentSettingsToForm({mode:'fuzzy',distance:2});
+ d.querySelector('#content-saved-list .content-history-query').click();
+ const p=h.api.contentSearchPayload('מילה אחרת');
+ assert.equal(p.books[0].bookUid,'a');assert.equal(p.mode,'fuzzy');assert.equal(p.distance,2);
+ assert.equal(d.querySelector('#content-search').value,'מילה אחרת');
+ fail=true;
+ d.querySelector('#content-save-query').click();await settle();
+ assert.match(d.querySelector('#content-saved-status').textContent,/נכשלה/);
+ assert.equal(d.querySelectorAll('#content-saved-list .content-history-query').length,1);
+});
+
+test('preview preserves niqqud, quotes and alternatives and opens the selected merged location only',async t=>{
+ const hit={...result(18),text:'שַׁבָּת <b>מועד</b> רמב״ם<br>קודש',mergedCount:2,
+  merged:[{bookUid:'other-uid',book:'מקור אחר',index:71,reference:'פרק ב'}]};
+ const h=setup(t,{'search.query':()=>({[Symbol.asyncIterator]:async function*(){yield {results:[hit],total:2,groupCount:1};}})});
+ const d=h.w.document;
+ h.query('שבת רמב"ם');
+ h.api.applyContentSettingsToForm({mode:'advanced',grouping:'identicalText'});
+ d.querySelector('#content-search-settings-button').click();await settle();
+ const alt=d.querySelector('#content-per-word-options input[type=text]');
+ alt.value='מועד';alt.dispatchEvent(new h.w.Event('input',{bubbles:true}));
+ await h.api.runContentSearch();
+ const marks=[...d.querySelectorAll('.content-result-snippet .content-search-highlight')];
+ assert.deepEqual(marks.map(x=>x.textContent),['שַׁבָּת','מועד','רמב״ם']);
+ d.querySelector('.search-preview-trigger').click();
+ assert.equal(d.querySelector('#content-preview').open,true);
+ assert.equal(h.calls.filter(c=>c.method==='reader.openBook').length,0);
+ d.querySelector('.search-place').click();await settle();
+ const open=h.calls.filter(c=>c.method==='reader.openBook');
+ assert.equal(open.length,1);assert.equal(open[0].payload.index,71);
+ assert.equal(open[0].payload.bookUid,'other-uid');assert.equal(open[0].payload.searchQuery,'שבת רמב"ם');
+});
+
+test('on-demand counts use the submitted scope, book drill-down and return preserve the page',async t=>{
+ const h=setup(t,{'search.query':p=>({[Symbol.asyncIterator]:async function*(){
+   if(p.includeBookCounts){yield {results:[],total:300,bookCounts:[{title:'ספר אחד',bookUid:'a',count:7},{title:'ספר שני',bookUid:'b',count:1}]};return;}
+   if(p.books){yield {results:[result(71)],total:1};return;}
+   yield {results:[result(p.offset)],total:300,offset:p.offset,limit:p.limit};
+ }})});
+ const d=h.w.document;
+ h.api.applyContentSettingsToForm({scope:{authors:['מחבר']}});
+ h.query('שבת');await h.api.runContentSearch();await h.api.navigateContentSearchPage(1);
+ h.api.applyContentSettingsToForm({scope:{authors:['אחר']}});
+ await h.api.loadBookBreakdown();
+ const filter=d.querySelector('#content-filter-counts');
+ filter.value='שֵׁנִי';filter.dispatchEvent(new h.w.Event('input'));
+ assert.equal(d.querySelectorAll('.content-search-book-count-row').length,1);
+ await h.api.focusCountedBook(h.api.state.meta.bookCounts[1]);
+ const requests=()=>h.calls.filter(c=>c.method==='search.query');
+ assert.equal(requests().at(-2).payload.limit,1);
+ assert.equal(requests().at(-1).payload.books[0].bookUid,'b');
+ assert.equal(requests().at(-1).payload.authors[0],'מחבר');
+ assert.equal(h.api.state.operation.pageResults[0].index,71);
+ await h.api.returnToSearchResults();
+ assert.equal(requests().length,4);assert.equal(h.api.state.operation.pageOffset,100);
+ assert.equal(h.api.state.operation.pageResults[0].index,100);assert.equal(filter.value,'שֵׁנִי');
+ assert.equal(h.api.readContentSettingsFromForm().scope.authors[0],'אחר');
+});
+
+test('stop closes a blocked search and late replies never repaint',async t=>{
+ const next=deferred();let closed=0;
+ const h=setup(t,{'search.query':()=>({[Symbol.asyncIterator](){return {next:()=>next.promise,return(){closed++;return Promise.resolve({done:true});}};}})});
+ h.query('ממתין');const work=h.api.runContentSearch();await settle();
+ h.w.document.querySelector('#content-stop').click();await work;
+ next.resolve({done:false,value:{results:[result(12)]}});await settle();
+ assert.equal(closed,1);assert.equal(h.w.document.querySelectorAll('.content-result').length,0);
+ assert.match(h.w.document.querySelector('#content-search-status').textContent,/נעצר/);
 });
