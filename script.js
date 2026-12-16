@@ -3857,7 +3857,7 @@
 
   const HOME_SETTINGS_KEY = 'home_page_preferences_v1';
   const homeSettingsDefaults = Object.freeze({
-    newHome: true, closeHome: true, nativeSearch: false, showAll: true, storeIcons: false, autoStoreIcons: false
+    newHome: true, closeHome: true, nativeSearch: false, showAll: true, storeIcons: false
   });
   let homeSettings = homeSettingsDefaults;
   let homeSettingsLoad = null;
@@ -3878,27 +3878,26 @@
   let toolIconsUnavailable = false;
 
   function useStoreIcons() {
-    return homeSettings.storeIcons || (homeSettings.autoStoreIcons && toolIconsUnavailable);
+    return toolIconsUnavailable || homeSettings.storeIcons;
   }
 
   function syncHomeSettingsControls() {
-    const forced = toolIconsUnavailable && homeSettings.autoStoreIcons;
     const network = grantedPermissions.has('network.access');
     for (const control of settingsDialog.querySelectorAll('input[role="switch"]')) {
       const unsupported = control.name === 'newHome' && !supportsNewHome;
       const store = control.name === 'storeIcons';
       control.checked = store ? useStoreIcons() : !unsupported && homeSettings[control.name];
       control.disabled = !homeSettingsReady || unsupported ||
-        (store && forced) || ((store || control.name === 'autoStoreIcons') && !network && !control.checked);
+        (store && (toolIconsUnavailable || (!network && !control.checked)));
     }
     document.getElementById('home-new-hint').textContent = t(supportsNewHome
       ? 'בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.'
       : 'פתיחת כמה דפי בית זמינה מאוצריא 0.9.99.');
     const storeRow = document.getElementById('home-store-row');
     const reason = document.getElementById('home-store-reason');
-    storeRow.classList.toggle('store-forced', forced);
-    reason.hidden = !forced;
-    if (forced) {
+    storeRow.classList.toggle('store-forced', toolIconsUnavailable);
+    reason.hidden = !toolIconsUnavailable;
+    if (toolIconsUnavailable) {
       reason.textContent = t('סמלי התוספים הרגילים אינם זמינים');
       storeRow.title = reason.textContent;
     } else {
@@ -3907,7 +3906,7 @@
     }
     document.getElementById('home-store-hint').textContent = t(!network
       ? 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.'
-      : forced
+      : toolIconsUnavailable
         ? 'סמלי החנות יוצגו אוטומטית כשיש חיבור לאינטרנט.'
         : 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.');
   }
@@ -3925,7 +3924,7 @@
       applyHiddenPluginVisibility();
     }
     syncHomeSettingsControls();
-    if (previous.storeIcons !== value.storeIcons || previous.autoStoreIcons !== value.autoStoreIcons) void refreshStoreConnectivity();
+    if (!toolIconsUnavailable && previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
   }
 
   async function readHomeSettings() {
@@ -3993,7 +3992,7 @@
 
   async function saveHomeSetting(name, checked) {
     if (homeSettingsSaving || !homeSettingsReady || !Object.hasOwn(homeSettingsDefaults, name)) return;
-    if (name === 'storeIcons' && toolIconsUnavailable && homeSettings.autoStoreIcons) return;
+    if (name === 'storeIcons' && toolIconsUnavailable) return;
     homeSettingsSaving = true;
     showHomeSettingsStatus('שומר שינויים…');
     const save = async () => {

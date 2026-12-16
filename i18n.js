@@ -63,8 +63,6 @@
     "נותרו": "Remaining",
     "ספרים חסרי זיהוי או מעל מגבלת הגודל לא נסרקו.": "Books without an ID or over the size limit were skipped.",
     "הסריקה הגיעה למגבלת התוצאות.": "The scan reached the result limit.",
-    "מעבר אוטומטי לסמלי החנות": "Automatically switch to Store icons",
-    "כאשר סמלי אוצריא חסרים, אפשר לטעון תמונות מהחנות גם אם התצוגה הרגילה כבויה.": "Allow Store images when Otzaria icons are missing, even if the switch above is off.",
     "אוצריא לא אישרה לדף הבית לטפל בלחיצות על הפלוס. ההעדפה לא השתנתה.": "Otzaria did not grant control of the + button to Home. Your preference has not changed.",
     "חפש בכרטיס זה": "Search this card",
     "חפש בדף הבית באותו סינון": "Search here with the same filters",
