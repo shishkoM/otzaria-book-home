@@ -2351,6 +2351,19 @@
     previewSource = result;
     resetPreviewContext();
     searchUI('preview-source').value = String(which);
+    const locations = searchUI('location-list');
+    locations.replaceChildren();
+    for (const [i, source] of previewSources.entries()) {
+      if (i === which) continue;
+      // Retain one-click opening of additional places alongside source selection.
+      const place = document.createElement('button');
+      place.className = 'search-place';
+      place.type = 'button';
+      place.dataset.i18nSkip = '';
+      place.textContent = resultSource(source);
+      place.addEventListener('click', () => void openSearchResult(source, place));
+      locations.append(place);
+    }
     searchUI('preview-title').textContent = result.book || result.bookId || t('ספר');
     searchUI('preview-ref').textContent = [result.categoryPath, stripSearchDisplayMarkup(result.reference)]
       .filter(Boolean).join(' · ');
@@ -2376,8 +2389,6 @@
     }))];
     const select = searchUI('preview-source');
     select.replaceChildren();
-    const locations = searchUI('location-list');
-    locations.replaceChildren();
     for (const [i, source] of previewSources.entries()) {
       const option = document.createElement('option');
       option.value = String(i);
@@ -2385,15 +2396,7 @@
       option.textContent = (i+1) + '. ' + resultSource(source) +
         (source.categoryPath && source.reference ? ' · ' + source.categoryPath : '');
       select.append(option);
-      if (!i) continue;
-      // Retain one-click opening of additional places alongside source selection.
-      const place = document.createElement('button');
-      place.className = 'search-place';
-      place.type = 'button';
-      place.dataset.i18nSkip = '';
-      place.textContent = resultSource(source);
-      place.addEventListener('click', () => void openSearchResult(source, place));
-      locations.append(place);
+
     }
     searchUI('source-picker').classList.toggle('hidden', !siblings.length);
     searchUI('locations').classList.toggle('hidden', !siblings.length);
@@ -3738,7 +3741,14 @@
     const message = t('אוצריא לא אישרה לדף הבית לטפל בלחיצות על הפלוס. ההעדפה לא השתנתה.');
     document.getElementById('home-registration-error').textContent = accepted ? '' : message;
     banner.classList.toggle('hidden', accepted);
-    if (!accepted && !settingsDialog.open) showPluginSnack(message);
+    if (accepted) {
+      const previous = document.querySelector('#plugin-action-snack[data-kind="registration"]');
+      if (previous) {
+        clearTimeout(pluginSnackTimer);
+        previous.classList.remove('visible');
+        previous.replaceChildren();
+      }
+    } else if (!settingsDialog.open) showPluginSnack(message,'registration');
   }
 
   async function saveHomeSetting(name, checked) {
@@ -6340,6 +6350,9 @@
     flushCardEditorRecovery();
     cancelEditorBackgroundWork();
     if (cardEditor.open) cardEditor.close();
+    const editorMessage = document.getElementById('card-draft-status');
+    if (cardsStatus.textContent === editorMessage.textContent) cardsStatus.textContent = '';
+    editorMessage.textContent = '';
     cardEditorBaselineSignature = null;
     void setHostUnsavedChanges(false);
     suspendedCardDrafts = suspendedCardDrafts.filter((draft) => draft.draftId !== currentCardDraftId);
@@ -7509,7 +7522,7 @@
 
   let pluginSnackTimer = null;
 
-  function showPluginSnack(message) {
+  function showPluginSnack(message, kind = 'general') {
     let snack = document.getElementById('plugin-action-snack');
     if (!snack) {
       snack = document.createElement('div');
@@ -7522,6 +7535,7 @@
     }
 
     clearTimeout(pluginSnackTimer);
+    snack.dataset.kind = kind;
     snack.textContent = String(message || '');
     snack.classList.add('visible');
 

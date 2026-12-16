@@ -10,7 +10,8 @@ function fn(name) {
   assert.ok(match, name);
   return source.slice(match.index, source.indexOf('\n  }',match.index)+4);
 }
-const names = ['numericBookId','normalizeCardExternalIdentity','sanitizeCardBook','sameCardBook',
+const names = ['bookResolutionIdentity','mergeCanonicalBookIdentity','matchesBookIdentity',
+ 'resolveBookBatches','resolveCardBooksCanonical','numericBookId','normalizeCardExternalIdentity','sanitizeCardBook','sameCardBook',
  'sanitizeCardLayoutRules','remapCardLayoutRules','selectCardBooks','cardLayoutProblem','sanitizeCard','sanitizeCardWithDiagnostics',
  'matchOpenBooksToEntries','cardBookOpenPayload','cardPositionIndex','cardReaderBook','readCardReaderState',
  'cardLocationMatches','cardActiveSlot','waitForCardReader','sendCardReaderRequest','activateCardLocation',
@@ -33,6 +34,13 @@ function setup({tabs=[],active=-1,history=[],delay=2,failSide=false,neverConfirm
   function enqueue(action) {assert.equal(pending,null,'no overlapping reader mutations');pending={action,remaining:delay};maxPending=Math.max(maxPending,1);}
   const sdk={async call(method,payload) {
     calls.push({method,payload});
+    if(method==='library.resolveBooks'){
+      assert.ok(payload.items.length<=100);
+      return {success:true,data:payload.items.map(item=>{
+        assert.ok(!('bookUid' in item));
+        return book(item.id,0,{type:item.type,source:item.source});
+      })};
+    }
     if(method==='reader.getCurrentState'){
       if(pending&&!neverConfirm&&--pending.remaining<=0){const p=pending;pending=null;p.action();}
       return {success:true,data:state()};
@@ -62,7 +70,7 @@ function setup({tabs=[],active=-1,history=[],delay=2,failSide=false,neverConfirm
     runtimeGeneration:0,runtimeBackgroundActive:()=>true,activeCardOpenIds:new Set(),openingBookId:null,pendingCardOpenResume:null,
     CARD_OPEN_CONFIRM_ATTEMPTS:6,CARD_OPEN_CONFIRM_DELAY_MS:0,CARD_OPEN_HISTORY_LIMIT:1000,
     CARD_BOOK_TYPES:new Set(['text','pdf','epub','docx','external']),CARD_IDENTITY_TEXT_LIMIT:2000,CARD_MAX_POSITIONS_PER_BOOK:50,CARD_MAX_BOOKS:200,
-    resolveCardBooksCanonical:async books=>books, cloneData:v=>JSON.parse(JSON.stringify(v)),
+    CARD_RESOLVE_BATCH_SIZE:100, t:value=>value, cloneData:v=>JSON.parse(JSON.stringify(v)),
     unwrapHostResponse:r=>r?.success===true?r.data:r,
     hostErrorDetails:e=>({code:e?.code||'error'}),logCardEvent(){},setTimeout:f=>queueMicrotask(f),
     closeHomeAfterNavigation:async()=>true,

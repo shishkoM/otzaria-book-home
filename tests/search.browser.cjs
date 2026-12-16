@@ -58,6 +58,7 @@ const server = http.createServer((req,res)=>{
      if(method==='reader.openBook'||method==='reader.openSearchTab')return Promise.resolve(true);
      if(method==='reader.getCurrentState')return Promise.resolve({tabs:[]});
      if(method==='app.getGrantedPermissions')return Promise.resolve(['library.books.read','library.content.read','reader.open','history.read','search.fulltext.read']);
+     if(method==='plugin.setNewTabPage')return Promise.resolve(true);
      if(method==='app.getLocale')return Promise.resolve({language:'he',textDirection:'rtl'});
      return Promise.resolve([]);
     }
@@ -208,6 +209,8 @@ const server = http.createServer((req,res)=>{
   await page.click('#content-preview-context');
   await page.waitForSelector('#content-context-after:not(:empty)');
   assert.equal(await page.textContent('#content-context-before'),'פרק קודם');
+  assert.match(await page.textContent('#content-location-list'),/משנה שבת/);
+  assert.doesNotMatch(await page.textContent('#content-location-list'),/משנה תורה/);
   await page.screenshot({path:path.join(artifacts,'search-context.png')});
   await page.click('#content-preview-add');
   await page.waitForSelector('#toolbarCardDialog[open]');
@@ -266,6 +269,12 @@ const server = http.createServer((req,res)=>{
   await page.waitForSelector('#content-preview[open]');
   assert.ok(await page.locator('#content-preview').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await page.screenshot({path:path.join(artifacts,'search-mobile.png')});
+  await page.evaluate(()=>window.HomeI18n.setLanguage('en','ltr'));
+  await page.getByRole('button',{name:'Add to card',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Expand context',exact:true}).waitFor();
+  assert.ok(await page.locator('#content-preview').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.screenshot({path:path.join(artifacts,'search-mobile-en.png')});
+  await page.evaluate(()=>window.HomeI18n.setLanguage('he','rtl'));
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:1024,height:780});
   const countQueries=()=>page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').length);

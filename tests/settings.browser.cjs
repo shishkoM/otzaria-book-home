@@ -281,6 +281,7 @@ const root = path.resolve(__dirname, '..');
     await a.evaluate(()=>{ window.denied=false; window.holdCatalog=true; });
     await a.click('#home-registration-retry');
     await a.locator('#home-registration').waitFor({state:'hidden'});
+    assert.equal(await a.locator('#plugin-action-snack.visible').count(),0);
     const beforeLate = images.length;
     await toggle('storeIcons',true);
     await a.waitForFunction(()=>!!window.releaseCatalog);
