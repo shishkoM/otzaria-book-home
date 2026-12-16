@@ -47,16 +47,34 @@ async function pathOperations(size) {
   const normalize = after.normalizeSearchText, key = after.treeBookKey;
   after.normalizeSearchText = (value) => { normalizations++; return normalize(value); };
   after.treeBookKey = (book) => { identities++; return key(book); };
-  const projection = await after.flattenLibraryTree({ title: 'folder', books: raw });
+  const categories = Array.from({length:size/100},(_,n)=>({
+    title:'folder '+n+' end',
+    books:raw.slice(n*100,n*100+100).map((b,i)=>({...b,categoryPath:undefined}))
+  }));
+  const memory = process.memoryUsage().heapUsed;
+  const start = performance.now();
+  const projection = await after.flattenLibraryTree({categories});
+  const coldMs = performance.now() - start;
+  const memoryDeltaBytes = process.memoryUsage().heapUsed - memory;
   const coldNormalizations = normalizations;
-  normalizations = 0;
   after.getLibraryTreeBooks = async () => projection;
-  const results = await after.findPathBooks('folder', [], () => true);
+  const probes=[];
+  for(const index of [0, Math.floor(size/200), size/100-1, -1, -2]) {
+    const query = 'folder '+(index===-2?0:index)+' end';
+    normalizations=identities=0;
+    const stats = {comparisons:0};
+    const begin=performance.now();
+    const out=await after.findPathBooks(query,index===-2?raw.slice(3,100):[],()=>true,stats);
+    if (stats.comparisons > size/100) throw Error('Compared more paths than folders');
+    const warmMs=performance.now()-begin;
+    const expected=raw.slice(index<0?0:index*100,index===-1?0:index===-2?3:index*100+20);
+    if(out.map(b=>b.id).join()!==expected.map(b=>b.id).join()) throw Error('Path order changed');
+    probes.push({query,comparisons:stats.comparisons,identities,normalizations,warmMs,returned:out.length});
+  }
   return {
     books: size,
     baseline: { pathRowsChecked: oldChecks, queryAndPathNormalizations: oldNormalized, returned: before.length },
-    current: { coldProjectionPathNormalizations: coldNormalizations, warmPathRowsChecked: identities,
-      warmQueryAndPathNormalizations: normalizations, returned: results.length }
+    current: { coldProjectionPathNormalizations: coldNormalizations, coldMs, memoryDeltaBytes, probes }
   };
 }
 async function settle() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
@@ -119,7 +137,7 @@ async function restartOperations(source) {
   for (const size of [1000, 10000, 50000]) paths.push(await pathOperations(size));
   console.log(JSON.stringify({
     baselineCommit,
-    evidence: 'Actual source functions with synthetic records and controlled clock. Counts only; no WebView, CPU, RSS or heap claims.',
+    evidence: 'Synthetic Node library, timing and heap deltas are samples, not Windows measurements.',
     paths,
     monitor: { baseline: await monitorOperations(baseline), current: await monitorOperations(current) },
     monitorRestart: { baseline: await restartOperations(baseline), current: await restartOperations(current) }

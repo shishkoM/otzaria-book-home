@@ -55,6 +55,11 @@ const fs = require('node:fs');
     await page.waitForFunction(() => document.querySelectorAll('#results .result-button').length === 3);
     assert.equal(await page.locator('#book-search').getAttribute('aria-activedescendant'), 'book-result-1');
     assert.equal(await page.locator('#book-result-1 .result-title').textContent(), 'second', 'a newly resolved reference cannot move the selected book');
+    await page.waitForFunction(() => window.__pending['library.getBookMetadata']?.length);
+    await page.evaluate(() => window.__release('library.getBookMetadata',args=>({...args,categoryPath:'fresh-path'})));
+    await page.waitForFunction(()=>document.querySelector('#book-result-0 .result-details')?.textContent.includes('fresh-path'));
+    assert.equal(await page.evaluate(() => document.getElementById('book-result-0') === window.__selectedNode),true,'metadata updates the same DOM node');
+    assert.equal(await page.locator('#book-search').getAttribute('aria-activedescendant'),'book-result-1');
     await page.locator('#book-search').fill('new');
     assert.equal(await page.locator('#results .result-button').count(), 0, 'new input invalidates old Enter targets before debounce');
     await page.evaluate(() => {

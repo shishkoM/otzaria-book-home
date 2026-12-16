@@ -3699,8 +3699,6 @@
   }
 
   function bookResolutionIdentity(book) {
-    const uid = String(book?.bookUid || '').trim();
-    if (uid) return { bookUid: uid };
     const external = normalizeCardExternalIdentity(book?.external);
     if (external) return { external };
     const id = numericBookId(book?.id);
@@ -3712,7 +3710,7 @@
       };
     }
     const bookId = String(book?.bookId || '').trim();
-    if (bookId) {
+    if (bookId && !book.bookUid) {
       return {
         bookId,
         ...(book?.type ? { type: String(book.type) } : {}),
@@ -3737,65 +3735,87 @@
     return normalized || book;
   }
 
-  async function resolveCardBooksCanonical(books, { isCurrent = () => true } = {}) {
+  // resolveBooks accepts local identities only. A UID is an invariant to
+  // verify on the reply, never a hint for selecting a different edition.
+  function matchesBookIdentity(expected, candidate) {
+    if (!candidate || typeof candidate !== 'object') return false;
+    const uid = String(expected.bookUid || '').trim();
+    if (uid && candidate.bookUid !== uid) return false;
+    if (expected.type && candidate.type !== expected.type) return false;
+    if (expected.source && candidate.source !== expected.source) return false;
+    const external = normalizeCardExternalIdentity(expected.external);
+    const other = normalizeCardExternalIdentity(candidate.external);
+    if (external || other) return Boolean(external && other &&
+      external.provider === other.provider && String(external.id) === String(other.id));
+    if (uid) return true;
+    const id = numericBookId(expected.id);
+    if (id !== null && numericBookId(candidate.id) !== id) return false;
+    if (expected.bookId && expected.bookId !== (candidate.bookId || candidate.title)) return false;
+    return id !== null || Boolean(expected.bookId);
+  }
+
+  async function resolveBookBatches(books, isCurrent) {
+    const unique = new Map();
+    const entries = books.map(book => {
+      const identity = bookResolutionIdentity(book);
+      const key = JSON.stringify([book.bookUid, identity, book.source, book.type, book.bookId]);
+      if (!unique.has(key)) unique.set(key, { book, identity, value: null });
+      return unique.get(key);
+    });
+    const work = [...unique.values()].filter(entry => entry.identity);
+    for (let i = 0; i < work.length && isCurrent(); i += CARD_RESOLVE_BATCH_SIZE) {
+      const batch = work.slice(i, i + CARD_RESOLVE_BATCH_SIZE);
+      try {
+        const data = unwrapHostResponse(await window.Otzaria.call('library.resolveBooks', {
+          items: batch.map(item => item.identity)
+        }));
+        if (!isCurrent()) break;
+        if (!Array.isArray(data) || data.length !== batch.length) continue;
+        batch.forEach((entry, index) => {
+          if (matchesBookIdentity(entry.book, data[index])) entry.value = data[index];
+        });
+      } catch (error) {
+        if (isCurrent()) console.debug('[book-home] Book batch unavailable', error?.code);
+      }
+    }
+    return entries.map(entry => entry.value);
+  }
+
+  async function resolveCardBooksCanonical(books, { isCurrent = () => true, review = false } = {}) {
     const input = Array.isArray(books) ? books : [];
-    const resolved = [...input];
-    const confirmed = new Array(input.length).fill(false);
-    const resolvable = input.map((book, index) => ({ index, identity: bookResolutionIdentity(book) }))
-      .filter((item) => item.identity);
-
-    for (let start = 0; start < resolvable.length; start += CARD_RESOLVE_BATCH_SIZE) {
-      if (!isCurrent()) return resolved;
-      const chunk = resolvable.slice(start, start + CARD_RESOLVE_BATCH_SIZE);
-      try {
-        const response = await window.Otzaria.call('library.resolveBooks', {
-          items: chunk.map((item) => item.identity)
-        });
-        if (!isCurrent()) return resolved;
-        const data = unwrapHostResponse(response);
-        if (!Array.isArray(data)) continue;
-        data.forEach((canonical, offset) => {
-          const target = chunk[offset];
-          if (!target || !canonical) return;
-          resolved[target.index] = mergeCanonicalBookIdentity(resolved[target.index], canonical);
-          confirmed[target.index] = true;
-        });
-      } catch (error) {
-        logCardEvent('warn', 'resolveBooks.failed', hostErrorDetails(error));
-      }
-    }
-
-    // bookUid can become stale in the rare rename+large-edit edge case. Only
-    // fall back by title for identities that resolveBooks could not confirm,
-    // and only when the title match is exact and unique.
-    for (let index = 0; index < resolved.length; index += 1) {
-      if (!isCurrent()) return resolved;
-      if (confirmed[index]) continue;
-      const book = resolved[index];
-      const title = String(book?.title || book?.bookId || '').trim();
-      if (!title) continue;
-      try {
-        const response = await window.Otzaria.call('library.findBooks', { query: title, limit: 10 });
-        if (!isCurrent()) return resolved;
-        const matches = normalizeBooks(unwrapHostResponse(response)).filter((candidate) => {
-          const candidateTitle = String(candidate?.title || '').trim();
-          const candidateBookId = String(candidate?.bookId || '').trim();
-          const currentBookId = String(book?.bookId || '').trim();
-          const exactName = candidateTitle === title || candidateBookId === title ||
-            (currentBookId && candidateBookId === currentBookId);
-          const compatibleType = !book?.type || !candidate?.type || String(candidate.type) === String(book.type);
-          const compatibleSource = !book?.source || !candidate?.source || String(candidate.source) === String(book.source);
-          return exactName && compatibleType && compatibleSource;
-        });
-        if (matches.length === 1) {
-          resolved[index] = mergeCanonicalBookIdentity(book, matches[0]);
-          confirmed[index] = true;
+    const records = await resolveBookBatches(input, isCurrent);
+    const pending = new Map();
+    const missing = [];
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < input.length && isCurrent()) {
+        const index = cursor++;
+        const book = input[index];
+        if (records[index]) continue;
+        // Never ask the title-only metadata endpoint to pick an edition.
+        const identity = metadataIdentity(book);
+        if (identity.bookUid || (identity.id != null && !book.external)) {
+          const key = JSON.stringify(identity);
+          if (!pending.has(key)) {
+            pending.set(key, (async () => {
+              try { return unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', identity)); }
+              catch { return null; }
+            })());
+          }
+          const candidate = await pending.get(key);
+          if (!isCurrent()) return;
+          if (matchesBookIdentity(book, candidate)) records[index] = candidate;
         }
-      } catch (error) {
-        logCardEvent('warn', 'titleFallback.failed', { title, ...hostErrorDetails(error) });
+        if (!records[index]) missing.push(index);
       }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, input.length) }, worker));
+    if (!isCurrent()) return input;
+    if (missing.length && !review) {
+      const titles = missing.sort((a,b) => a-b).slice(0, 5).map(i => input[i].title).join(', ');
+      throw new Error(t('לא ניתן לאמת את המהדורה. יש לבדוק את מזהי הספרים בכרטיס.') + ' ' + titles);
     }
-    return resolved;
+    return input.map((book, i) => records[i] ? mergeCanonicalBookIdentity(book, records[i]) : null);
   }
 
   function sanitizeCardBook(book) {
@@ -6681,7 +6701,10 @@
     try {
       // Opening is read-only with respect to saved cards. Canonical identities
       // are a per-job snapshot; explicit Repair is the only migration action.
-      const books = await resolveCardBooksCanonical(cloneData(card.books));
+      const generation = runtimeGeneration;
+      const currentJob = () => generation === runtimeGeneration && runtimeBackgroundActive();
+      const books = await resolveCardBooksCanonical(cloneData(card.books), {isCurrent:currentJob});
+      if (!currentJob()) return;
       const rules = sanitizeCardLayoutRules(card.layoutRules, books.length);
       const problem = cardLayoutProblem(rules, books);
       if (problem) throw new Error(problem);
@@ -6884,10 +6907,100 @@
     }
   }
 
+  function reviewCardIdentities(card, proposed) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card-selection-dialog identity-review';
+    dialog.setAttribute('aria-label', t('בדיקת מהדורות'));
+    const heading = document.createElement('h2');
+    heading.textContent = t('בדיקת מהדורות') + ' · ' + card.name;
+    const list = document.createElement('div');
+    list.className = 'selection-list';
+    const actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    const cancel = document.createElement('button');
+    cancel.className = 'secondary-button';
+    cancel.textContent = t('ביטול');
+    const save = document.createElement('button');
+    save.className = 'primary-button';
+    save.textContent = t('שמור שינויים מאומתים');
+    const refresh = () => {
+      save.disabled = !proposed.some((book, i) => book && JSON.stringify(book) !== JSON.stringify(card.books[i]));
+    };
+    card.books.forEach((book, i) => {
+      const row = document.createElement('div');
+      const label = document.createElement('span');
+      label.setAttribute('data-i18n-skip', '');
+      label.textContent = book.title + ' · ' + (book.bookUid || book.source || book.type);
+      const status = document.createElement('small');
+      status.textContent = proposed[i] ? (JSON.stringify(proposed[i]) === JSON.stringify(book)
+        ? t('זהות מאומתת') : t('נמצא עדכון תואם')) : t('לא אומת. ללא בחירה הספר יישאר כפי שהוא.');
+      row.append(label, status);
+      if (!proposed[i] && !book.external) {
+        const lookup = document.createElement('button');
+        lookup.className = 'secondary-button';
+        lookup.textContent = t('בחירת מהדורה');
+        lookup.onclick = async () => {
+          lookup.disabled = true;
+          try {
+            const data = unwrapHostResponse(await window.Otzaria.call('library.findBooks', {query:book.title, limit:10}));
+            if (!dialog.open) return;
+            const candidates = normalizeBooks(data).filter(b => b.type === book.type && b.bookUid && b.title === book.title);
+            if (!candidates.length) { status.textContent = t('לא נמצאה מהדורה מתאימה'); return; }
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', t('בחירת מהדורה') + ' · ' + book.title);
+            select.setAttribute('data-i18n-skip','');
+            select.add(new Option(t('השאר ללא שינוי'), ''));
+            candidates.forEach((b, n) => select.add(new Option(
+              [b.title, b.source, b.categoryPath, b.bookUid].filter(Boolean).join(' · '), String(n))));
+            select.onchange = () => {
+              const choice = candidates[select.value];
+              proposed[i] = choice ? mergeCanonicalBookIdentity({
+                ...book, id:undefined, source:undefined, path:undefined, bookId:choice.bookId || choice.title
+              }, choice) : null;
+              status.textContent = choice ? t('המהדורה תוחל בשמירה. המיקומים יישמרו.') : t('השאר ללא שינוי');
+              refresh();
+            };
+            lookup.replaceWith(select);
+            select.focus();
+          } catch { status.textContent = t('טעינת המהדורות נכשלה'); }
+          finally { lookup.disabled = false; }
+        };
+        row.append(lookup);
+      }
+      list.append(row);
+    });
+    refresh();
+    actions.append(cancel, save);
+    dialog.append(heading, list, actions);
+    document.body.append(dialog);
+    return new Promise(resolve => {
+      cancel.onclick = () => dialog.close();
+      save.onclick = () => dialog.close('save');
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve(dialog.returnValue === 'save');
+      }, {once:true});
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+
   async function repairCardBooks(card) {
     let previous = null;
     try {
-      const resolved = await resolveCardBooksCanonical(card.books);
+      const snapshot = JSON.stringify(card);
+      const generation = runtimeGeneration;
+      const current = () => generation === runtimeGeneration && runtimeBackgroundActive() && cards.includes(card);
+      const proposed = await resolveCardBooksCanonical(card.books, { isCurrent:current, review:true });
+      if (!current() || snapshot !== JSON.stringify(card)) return;
+      if (!await reviewCardIdentities(card, proposed)) return;
+      if (!current() || snapshot !== JSON.stringify(card)) {
+        cardsStatus.textContent = t('הכרטיס השתנה. יש לבדוק את המהדורות מחדש.');
+        return;
+      }
+      const resolved = proposed.map((book,i) => book || card.books[i]);
+      const problem = cardLayoutProblem(card.layoutRules || [], resolved);
+      if (problem) { cardsStatus.textContent = problem; return; }
       let changed = 0;
       resolved.forEach((book, index) => {
         if (JSON.stringify(book) !== JSON.stringify(card.books[index])) changed += 1;
@@ -8657,15 +8770,13 @@
   }
 
   function treeBookKey(book) {
-    const id = numericBookId(book?.id);
-    if (id !== null) {
-      return `id:${id}|${String(book?.type || '')}|${String(book?.source || 'library')}`;
-    }
     const uid = String(book?.bookUid || '').trim();
-    if (uid) return `uid:${uid}`;
+    if (uid) return 'uid:' + uid;
     if (book?.external?.provider && book.external.id != null) {
-      return `external:${String(book.external.provider)}:${String(book.external.id)}`;
+      return 'external:' + book.external.provider + ':' + book.external.id;
     }
+    const id = numericBookId(book?.id);
+    if (id !== null) return 'id:' + id + '|' + (book.type || '') + '|' + (book.source || '');
     return [
       `book:${String(book?.bookId || '')}`,
       `type:${String(book?.type || '')}`,
@@ -8688,6 +8799,9 @@
 
   async function flattenLibraryTree(node, parentPath = '', isCurrent = () => true) {
     const output = [];
+    const ranges = output.pathRanges = [];
+    output.byUid = new Map();
+    let lastPath, range;
     const stack = [{ node, parentPath }];
     let characters = 0;
     let visited = 0;
@@ -8706,9 +8820,16 @@
           id: raw.id, bookUid: raw.bookUid, bookId: raw.bookId,
           title: raw.title, type: raw.type, source: raw.source,
           isUserBook: raw.isUserBook, external: raw.external ? { provider: raw.external.provider, id: raw.external.id } : undefined,
-          categoryPath, _normalizedPath: normalizeSearchText(categoryPath)
+          categoryPath
         };
-        characters += categoryPath.length + book._normalizedPath.length + book.title.length + String(book.bookId || '').length;
+        if (categoryPath !== lastPath) {
+          lastPath = categoryPath;
+          range = { start: output.length, end: output.length, normalized: normalizeSearchText(categoryPath) };
+          ranges.push(range);
+        }
+        range.end++;
+        if (book.bookUid) output.byUid.set(book.bookUid, book);
+        characters += categoryPath.length + range.normalized.length + book.title.length + String(book.bookId || '').length;
         if (output.length >= LIBRARY_PATH_MAX_BOOKS || characters > LIBRARY_PATH_MAX_CHARACTERS) {
           throw new Error('Library path cache budget exceeded');
         }
@@ -8762,53 +8883,63 @@
     return request;
   }
 
+  // Complete only missing fields. One lookup can serve multiple references
+  // to the same book without ever sharing their positions or click targets.
   async function enrichCategoryPathsBulk(books, isCurrent = () => runtimeBackgroundActive()) {
-    const input = Array.isArray(books) ? books : [];
-    const indexed = input.map((book, index) => ({ index, id: numericBookId(book?.id) }))
-      .filter((item) => item.id !== null && !input[item.index].categoryPath);
-    if (!indexed.length || !isCurrent()) return input;
-    const output = input.map((book) => ({ ...book }));
-    // A visible finder page contains at most 130 entries; avoid giant bridge
-    // messages if another caller supplies a larger array.
-    for (let start = 0; start < indexed.length && isCurrent(); start += 200) {
-      const chunk = indexed.slice(start, start + 200);
-      try {
-        const paths = unwrapHostResponse(await window.Otzaria.call('library.resolveCategoryPaths', {
-          ids: chunk.map((item) => item.id)
-        }));
-        if (!isCurrent()) return input;
-        if (!Array.isArray(paths)) continue;
-        paths.forEach((path, offset) => {
-          const target = chunk[offset];
-          if (target && path) output[target.index].categoryPath = String(path);
-        });
-      } catch (error) {
-        if (isCurrent() && hostErrorDetails(error).code !== 'error.unknown_method') {
-          console.debug('[book-home] Bulk category path lookup unavailable', error);
-        }
-        break;
-      }
-    }
-    return output;
+    if (!isCurrent()) return books;
+    const version = libraryTreeSequence;
+    const tree = Date.now() < libraryTreeExpiresAt ? libraryTreeCache : null;
+    const out = books.slice();
+    const indexes = [];
+    books.forEach((book, i) => {
+      if (book.categoryPath && book.type) return;
+      const key = metadataCacheKey(book);
+      const cached = libraryMetadataCache.get(key);
+      const fromTree = book.bookUid && tree?.byUid?.get(book.bookUid);
+      if (fromTree && matchesBookIdentity(book, fromTree)) out[i] = mergeBookMetadata(book, fromTree);
+      if (cached && Date.now() < cached.expiresAt) out[i] = mergeBookMetadata(out[i], cached.value);
+      if (!out[i].categoryPath || !out[i].type) indexes.push(i);
+    });
+    if (!indexes.length) return out;
+    const current = () => version === libraryTreeSequence && isCurrent();
+    const records = await resolveBookBatches(indexes.map(i => out[i]), current);
+    if (!current()) return books;
+    indexes.forEach((i, j) => {
+      if (!records[j]) return;
+      const metadata = compactBookMetadata(records[j]);
+      cacheBookMetadata(metadataCacheKey(books[i]), metadata);
+      out[i] = mergeBookMetadata(out[i], metadata);
+    });
+    return out;
   }
 
-  async function findPathBooks(query, regularBooks, isCurrent = () => runtimeBackgroundActive()) {
+  async function findPathBooks(query, regularBooks, isCurrent = () => runtimeBackgroundActive(), metrics = null) {
     if (!isCurrent()) return [];
     const normalizedQuery = normalizeSearchText(query);
     if (!normalizedQuery) return [];
     const treeBooks = await getLibraryTreeBooks();
     if (!isCurrent()) return [];
-    const regularKeys = new Set(regularBooks.map(treeBookKey));
+    const seen = new Set(regularBooks.map(treeBookKey));
     const limited = [];
-    for (let i = 0; i < treeBooks.length; i += 1) {
-      const book = treeBooks[i];
-      if (book._normalizedPath.includes(normalizedQuery) && !regularKeys.has(treeBookKey(book))) {
-        limited.push({ ...book, _pathSearchMatch: true });
-        if (limited.length >= Math.max(20, SEARCH_LIMIT)) break;
-      }
-      if (i > 0 && i % 2048 === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
+    let steps = 0;
+    for (const range of treeBooks.pathRanges || []) {
+      if (++steps % 2048 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
         if (!isCurrent()) return [];
+      }
+      if (metrics) metrics.comparisons++;
+      if (!range.normalized.includes(normalizedQuery)) continue;
+      for (let i = range.start; i < range.end; i++) {
+        if (++steps % 2048 === 0) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (!isCurrent()) return [];
+        }
+        const book = treeBooks[i];
+        const key = treeBookKey(book);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        limited.push({ ...book, _pathSearchMatch: true });
+        if (limited.length >= Math.max(20, SEARCH_LIMIT)) return limited;
       }
     }
     return limited;
@@ -8827,9 +8958,15 @@
     const id = numericBookId(book.id);
     const uid = String(book.bookUid || '').trim();
     return uid ? { bookUid: uid }
-      : id !== null ? { id, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) }
       : book.external ? { external: book.external }
+      : id !== null ? { id, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) }
       : { bookId: book.bookId, ...(book.type ? { type: book.type } : {}), ...(book.source ? { source: book.source } : {}) };
+  }
+
+  function metadataCacheKey(book) {
+    const identity = metadataIdentity(book);
+    return JSON.stringify([libraryTreeSequence, identity, book.type, book.source,
+      identity.bookId ? finderBookFolderKey(book) : '']);
   }
 
   function compactBookMetadata(raw) {
@@ -8877,7 +9014,11 @@
       void (async () => {
         try {
           const response = unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', entry.identity));
-          const metadata = response && typeof response === 'object' ? compactBookMetadata(response) : null;
+          const metadata = response && typeof response === 'object' &&
+            (!entry.identity.bookUid || response.bookUid === entry.identity.bookUid) &&
+            (entry.identity.id == null || response.id == null || entry.identity.id === response.id) &&
+            (!entry.identity.source || response.source === entry.identity.source) &&
+            (!entry.identity.type || response.type === entry.identity.type) ? compactBookMetadata(response) : null;
           if (metadata && entry.generation === runtimeGeneration && entry.libraryVersion === libraryTreeSequence) cacheBookMetadata(entry.key, metadata);
           entry.resolve(metadata);
         } catch (error) {
@@ -8896,7 +9037,7 @@
     const fields = Array.isArray(options?.fields) ? options.fields : ['type', 'categoryPath', 'authors'];
     if (!book || !isCurrent() || fields.every((key) => book[key] != null && book[key] !== '')) return book;
     const identity = metadataIdentity(book);
-    const key = `${libraryTreeSequence}:${JSON.stringify(identity)}:${finderBookFolderKey(book)}`;
+    const key = metadataCacheKey(book);
     const cached = libraryMetadataCache.get(key);
     if (cached && Date.now() < cached.expiresAt) {
       libraryMetadataCache.delete(key);
@@ -9056,48 +9197,49 @@
     }
   }
 
-  function createResultItem(book) {
+  function createResultItem() {
     const item = document.createElement('li');
     const button = document.createElement('button');
-    const title = document.createElement('span');
-    const details = document.createElement('span');
-    const index = currentBooks.indexOf(book);
-
     button.type = 'button';
     button.className = 'result-button';
-    button.id = `book-result-${index}`;
     button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', String(index === activeResultIndex));
-    button.classList.toggle('active', index === activeResultIndex);
-    button.dataset.bookId = String(book.bookId ?? book.id);
-    let selectionStarted = false;
-    const selectBook = (event) => {
-      event?.preventDefault?.();
-      if (selectionStarted) return;
-      selectionStarted = true;
-      openBook(book, button);
+    const select = event => {
+      event.preventDefault();
+      if (!button.disabled && item.isConnected) void openBook(item.finderBook, button);
     };
-    button.addEventListener('mousedown', selectBook);
-    button.addEventListener('click', selectBook);
-
+    button.addEventListener('mousedown', select);
+    button.addEventListener('click', select);
+    const title = document.createElement('span');
+    const details = document.createElement('span');
     title.className = 'result-title';
-    const resultTitle = String(book.title || 'ספר').trim();
-    const exactLocation = book._resolvedReference
-      ? String(book.reference || '').trim()
-      : '';
-    // Keep the existing result-title style and separator. The resolved
-    // location belongs to the result's name itself, not to a separate label.
-    title.textContent = exactLocation &&
-      !normalizeSearchText(resultTitle).includes(normalizeSearchText(exactLocation))
-      ? `${resultTitle} · ${exactLocation}`
-      : resultTitle;
     details.className = 'result-details';
-    details.textContent = bookResultDetails(book);
-    details.title = details.textContent;
-
     button.append(title, details);
     item.append(button);
     return item;
+  }
+
+  function updateFinderItem(item, book, index) {
+    const button = item.firstElementChild;
+    const [title, details] = button.children;
+    item.finderBook = book;
+    const active = index === activeResultIndex;
+    const id = 'book-result-' + index;
+    if (button.id !== id) button.id = id;
+    if (button.getAttribute('aria-selected') !== String(active)) {
+      button.setAttribute('aria-selected', String(active));
+      button.classList.toggle('active', active);
+    }
+    const bookId = String(book.bookId ?? book.id);
+    if (button.dataset.bookId !== bookId) button.dataset.bookId = bookId;
+    const label = String(book.title || 'ספר').trim();
+    const ref = book._resolvedReference ? String(book.reference || '').trim() : '';
+    const text = ref && !normalizeSearchText(label).includes(normalizeSearchText(ref)) ? label + ' · ' + ref : label;
+    const detail = bookResultDetails(book);
+    if (title.textContent !== text) title.textContent = text;
+    if (item.finderDetail !== detail) {
+      details.textContent = details.title = detail;
+      item.finderDetail = detail;
+    }
   }
 
   function bookTypeLabel(type) {
@@ -9306,17 +9448,24 @@
   }
 
   function renderResults(books) {
+    const previous = new Map(Array.from(results.children, node => [finderResultKey(node.finderBook), node]));
+    const scroll = results.scrollTop;
     currentBooks = books;
-    results.replaceChildren();
-    const fragment = document.createDocumentFragment();
-    books.forEach((book) => fragment.append(createResultItem(book)));
-    results.append(fragment);
+    books.forEach((book, i) => {
+      const key = finderResultKey(book);
+      const item = previous.get(key) || createResultItem();
+      previous.delete(key);
+      updateFinderItem(item, book, i);
+      if (results.children[i] !== item) results.insertBefore(item, results.children[i] || null);
+    });
+    for (const node of previous.values()) node.remove();
+    results.scrollTop = scroll;
     results.classList.toggle('hidden', books.length === 0);
     input.setAttribute('aria-expanded', String(books.length > 0));
     if (activeResultIndex >= 0 && books[activeResultIndex]) {
       const activeId = `book-result-${activeResultIndex}`;
       input.setAttribute('aria-activedescendant', activeId);
-      document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
+
     } else {
       input.removeAttribute('aria-activedescendant');
     }
@@ -9326,7 +9475,22 @@
     return book._finderKey || `${treeBookKey(book)}|${Number(book.index) || 0}|${book.requestedReference || ''}`;
   }
 
-  function publishFinderResults(books) {
+  let finderFrame = 0;
+  function publishFinderResults(books, flush = false) {
+    if (typeof requestAnimationFrame === 'function' && !flush) {
+      if (finderFrame) cancelAnimationFrame(finderFrame);
+      finderFrame = 0;
+      if (currentBooks.length && books.length) {
+        const sequence = searchSequence, generation = runtimeGeneration;
+        finderFrame = requestAnimationFrame(() => {
+          finderFrame = 0;
+          if (sequence === searchSequence && generation === runtimeGeneration && runtimeBackgroundActive()) {
+            publishFinderResults(books, true);
+          }
+        });
+        return;
+      }
+    }
     const selected = currentBooks[activeResultIndex];
     const selectedKey = selected && finderResultKey(selected);
     const prepared = books.map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
@@ -9406,7 +9570,8 @@
         pathResults = books;
         publishFinderResults(dedupeFinderResults([...titleResults, ...pathResults]));
       });
-      const metadataPromise = enrichVisibleBooks(titleResults, current).then((books) => enrichCategoryPathsBulk(books, current)).then((books) => {
+      const metadataPromise = enrichCategoryPathsBulk(titleResults, current).then(books =>
+        current() ? enrichVisibleBooks(books, current) : books).then((books) => {
         if (!current()) return;
         titleResults = books;
         publishFinderResults(dedupeFinderResults([...titleResults, ...pathResults]));
@@ -9425,7 +9590,7 @@
         const correctedPaths = await findPathBooks(corrected, correctedBooks, current);
         if (!current()) return;
         combined = dedupeFinderResults([...correctedBooks, ...correctedPaths]);
-        combined = await enrichVisibleBooks(combined, current);
+        combined = await enrichVisibleBooks(await enrichCategoryPathsBulk(combined, current), current);
         if (!current()) return;
         correction = corrected;
       }

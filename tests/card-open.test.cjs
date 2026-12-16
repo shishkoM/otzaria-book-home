@@ -59,7 +59,7 @@ function setup({tabs=[],active=-1,history=[],delay=2,failSide=false,neverConfirm
     throw Error('Unexpected method '+method);
   }};
   const ctx={window:{Otzaria:sdk}, console:{warn(){},log(){}},cardsStatus:status,
-    activeCardOpenIds:new Set(),openingBookId:null,pendingCardOpenResume:null,
+    runtimeGeneration:0,runtimeBackgroundActive:()=>true,activeCardOpenIds:new Set(),openingBookId:null,pendingCardOpenResume:null,
     CARD_OPEN_CONFIRM_ATTEMPTS:6,CARD_OPEN_CONFIRM_DELAY_MS:0,CARD_OPEN_HISTORY_LIMIT:1000,
     CARD_BOOK_TYPES:new Set(['text','pdf','epub','docx','external']),CARD_IDENTITY_TEXT_LIMIT:2000,CARD_MAX_POSITIONS_PER_BOOK:50,CARD_MAX_BOOKS:200,
     resolveCardBooksCanonical:async books=>books, cloneData:v=>JSON.parse(JSON.stringify(v)),

@@ -160,7 +160,7 @@ test('path projection preserves order, strips heavy metadata and normalizes once
     { title: 'ספר ב', books: [{ id: 2, title: 'שני' }] }
   ] });
   assert.equal(rows.length, 2); assert.equal(rows[0].id, 1);
-  assert.equal(rows[0].content, undefined); assert.equal(rows[0]._normalizedPath, 'תורה ספר א');
+  assert.equal(rows[0].content, undefined); assert.equal(rows.pathRanges[0].normalized, 'תורה ספר א');
   assert.equal(rows[0].categoryPath, 'תּוֹרָה\\ספר א');
   h.libraryTreeCache = rows; h.libraryTreeExpiresAt = Infinity;
   const matches = await h.findPathBooks('תורה ספר א', [], () => true);
@@ -168,28 +168,27 @@ test('path projection preserves order, strips heavy metadata and normalizes once
 });
 
 test('broad path searches stop at 20 matches instead of filtering the library', async () => {
-  let visits = 0;
-  const rows = Array.from({ length: 100 }, (_, id) => ({ id, title: String(id), type: 'text',
-    get _normalizedPath() { visits++; return 'folder'; }
-  }));
-  const h = treeHarness({ libraryTreeCache: rows, libraryTreeExpiresAt: Infinity });
-  const result = await h.findPathBooks('folder', [], () => true);
+  const h = treeHarness();
+  const rows = await h.flattenLibraryTree({title:'folder',books:Array.from({length:100},(_,id)=>({id,title:String(id)}))});
+  h.libraryTreeCache=rows; h.libraryTreeExpiresAt=Infinity;
+  const metrics={comparisons:0};
+  const result = await h.findPathBooks('folder', [], () => true, metrics);
   assert.equal(result.length, 20);
-  assert.equal(visits, 40, '20 predicate reads plus 20 compact row copies');
+  assert.equal(metrics.comparisons,1);
 });
 
-test('bulk paths send only missing identities and stop before stale follow-up', async () => {
-  const calls = [];
-  const h = treeHarness({ window: { Otzaria: { call: async (method, payload) => {
-    calls.push(payload); return ['folder'];
-  } } } });
-  const rows = await h.enrichCategoryPathsBulk([{ id: 1, categoryPath: 'known' }, { id: 2 }]);
-  assert.equal(JSON.stringify(calls), '[{"ids":[2]}]'); assert.equal(rows[1].categoryPath, 'folder');
-  await h.enrichCategoryPathsBulk([{ id: 3 }], () => false); assert.equal(calls.length, 1);
+test('reappearing paths, duplicate IDs and accented names preserve traversal order',async()=>{
+  const h=treeHarness();
+  const group=(path,id,source)=>({path,books:[{id,source,title:'א'}]});
+  h.libraryTreeCache=await h.flattenLibraryTree({categories:[
+    group('תּוֹרָה/א',1,'a'),group('תורה/ב',2,'b'),group('תּוֹרָה/א',1,'a'),group('תּוֹרָה/א',1,'c')]});
+  h.libraryTreeExpiresAt=Infinity;
+  const found=await h.findPathBooks('תורה',[{id:1,source:'a'}]);
+  assert.equal(found.map(b=>b.source).join(','),'b,c');
 });
 
 const metadataFunctions = ['runtimeBackgroundActive', 'numericBookId', 'normalizeSearchText', 'finderBookFolderKey',
-  'metadataIdentity', 'compactBookMetadata', 'mergeBookMetadata', 'cacheBookMetadata', 'pumpBookMetadataQueue',
+  'metadataIdentity', 'metadataCacheKey', 'compactBookMetadata', 'mergeBookMetadata', 'cacheBookMetadata', 'pumpBookMetadataQueue',
   'enrichBookMetadata', 'enrichVisibleBooks'];
 function metadataHarness(call) {
   return harness(metadataFunctions, {
@@ -349,4 +348,68 @@ test('unavailable installed list never falls back to the Store, even if old cach
   assert.equal(renders, 0);
   assert.deepEqual(calls, ['plugin.listInstalled']);
   assert.match(h.pluginsStatus.textContent, /אינה זמינה/);
+});
+
+function identities(lookup, metadata = () => null) {
+  const calls = [];
+  const h = harness([...metadataFunctions, 'bookResolutionIdentity','normalizeCardExternalIdentity',
+    'matchesBookIdentity','resolveBookBatches','resolveCardBooksCanonical','sanitizeCardBook',
+    'mergeCanonicalBookIdentity','enrichCategoryPathsBulk'], {
+    CARD_BOOK_TYPES:new Set(['pdf','text','external']), CARD_IDENTITY_TEXT_LIMIT:2000,
+    CARD_MAX_POSITIONS_PER_BOOK:50, CARD_RESOLVE_BATCH_SIZE:100,
+    METADATA_MAX_CONCURRENT:4,METADATA_QUEUE_LIMIT:512, METADATA_CACHE_LIMIT:200,
+    LIBRARY_CACHE_TTL_MS:300000, libraryTreeCache:null, libraryTreeExpiresAt:0,
+    METADATA_CACHE_MAX_BYTES:500000,libraryTreeSequence:1,libraryMetadataBytes:0,
+    libraryMetadataActive:0,libraryMetadataCache:new Map(),libraryMetadataPending:new Map(),libraryMetadataQueue:[],
+    t:s=>s, window:{Otzaria:{call:async(method,payload)=>{
+      calls.push({method,payload});
+      if(method==='library.getBookMetadata')return metadata(payload);
+      if(method!=='library.resolveBooks')throw Error(method);
+      return payload.items.map(row => Object.keys(row).every(key=>['type','source','id','bookId','external'].includes(key)) ?
+        lookup(row) : null);
+    }}}
+  });
+  return {h,calls};
+}
+const sampleBook=(id,source='library')=>({id,bookUid:source+id,source,bookId:'title'+id,title:'title'+id,type:'text'});
+
+test('200 exact identities, stable order and positions, no title RPCs',async()=>{
+  const {h,calls}=identities(({id,source})=>sampleBook(id,source));
+  const books=Array.from({length:200},(_,i)=>({...sampleBook(i),positions:[{index:0},{index:7}],positionMode:'last'}));
+  const before=JSON.stringify(books);
+  const result=await h.resolveCardBooksCanonical(books);
+  assert.equal(JSON.stringify(books),before);
+  assert.deepEqual(calls.map(c=>c.payload.items.length),[100,100]);
+  assert.equal(result[199].bookUid,'library199');
+  assert.equal(result[2].positions[1].index,7);
+  assert.equal(result[2].positionMode,'last');
+});
+
+test('UID mismatch fails closed, without selecting a title match, and manual repair retains unresolved rows', async()=>{
+  const {h,calls}=identities(()=>({...sampleBook(1),bookUid:'another'}),()=>sampleBook(1,'different-source'));
+  await assert.rejects(h.resolveCardBooksCanonical([sampleBook(1)]),/מהדורה/);
+  const proposed=await h.resolveCardBooksCanonical([sampleBook(1)],{review:true});
+  assert.equal(proposed[0],null);
+  assert.equal(calls.some(c=>c.method==='library.findBooks'),false);
+  assert.deepEqual(Object.keys(calls[1].payload),['bookUid']);
+});
+
+test('UID-only fallback, identical local IDs across sources and provider keys',async()=>{
+  const ext={type:'external',external:{provider:'otzar',id:17},title:'External',bookId:'External'};
+  const {h,calls}=identities(({id,source,external})=>external?ext:sampleBook(id,source),()=>sampleBook(3));
+  const books=await h.resolveCardBooksCanonical([sampleBook(1),sampleBook(1,'personal'),{bookUid:'library3',type:'text',title:'known'},ext]);
+  assert.equal(books[0].bookUid,'library1');assert.equal(books[1].bookUid,'personal1');
+  assert.equal(books[2].id,3);assert.equal(books[3].external.id,17);
+  assert.equal(calls.length,2);
+});
+
+test('110 missing paths use two batches, preserving different hits in one book and using cached paths',async()=>{
+  const {h,calls}=identities(({id})=>({...sampleBook(id),categoryPath:'chapter '+id}));
+  const books=Array.from({length:110},(_,i)=>({...sampleBook(i),index:3}));
+  books.push({...sampleBook(0),index:90});
+  const enriched=await h.enrichVisibleBooks(await h.enrichCategoryPathsBulk(books),()=>true);
+  assert.equal(enriched[110].index,90);assert.equal(enriched[110].categoryPath,'chapter 0');
+  assert.equal(enriched[0].index,3);
+  await h.enrichCategoryPathsBulk(books);
+  assert.deepEqual(calls.map(c=>c.payload.items.length),[100,10]);
 });

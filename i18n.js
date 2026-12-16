@@ -4,6 +4,18 @@
   // UI-only translations. Torah/book/plugin/card names and user content are
   // intentionally not translated unless the surrounding UI phrase is known.
   const EN = {
+    "לא ניתן לאמת את המהדורה. יש לבדוק את מזהי הספרים בכרטיס.": "Could not verify this edition. Check the book IDs in the card.",
+    "בדיקת מהדורות": "Verify editions",
+    "שמור שינויים מאומתים": "Save verified changes",
+    "זהות מאומתת": "Verified",
+    "נמצא עדכון תואם": "Matching update found",
+    "לא אומת. ללא בחירה הספר יישאר כפי שהוא.": "Unverified. No change unless you select an edition.",
+    "בחירת מהדורה": "Choose edition",
+    "לא נמצאה מהדורה מתאימה": "No matching edition found",
+    "השאר ללא שינוי": "Leave unchanged",
+    "המהדורה תוחל בשמירה. המיקומים יישמרו.": "The edition will change when saved. Positions will be preserved.",
+    "טעינת המהדורות נכשלה": "Could not load editions",
+    "הכרטיס השתנה. יש לבדוק את המהדורות מחדש.": "This card changed. Check editions again.",
     'חיפושים והיקפים שמורים':'Saved searches and scopes',
     'שם לשמירה':'Name',
     'שמור חיפוש':'Save search',

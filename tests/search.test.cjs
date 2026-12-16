@@ -417,7 +417,7 @@ test('saved card scope survives loading and missing cards never widen to the lib
 
 test('selected card waits for load, searches stable UID, and never writes cards as a side effect', async t => {
  const gate=deferred();
- const h=setup(t,{'library.resolveBooks':()=>Promise.resolve([{bookUid:'stable-uid',title:'ספר',type:'text'}])});
+ const h=setup(t,{'library.getBookMetadata':({bookUid})=>Promise.resolve({bookUid,title:'ספר',type:'text'})});
  h.api.setCards([],gate.promise);
  h.api.applyContentSettingsToForm({scope:{cardId:'wanted'}});
  h.query('שלום');const running=h.api.runContentSearch();await settle();
