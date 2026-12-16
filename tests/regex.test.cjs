@@ -23,6 +23,10 @@ test('Regex matches across the 5,000-character retrieval boundary and across lin
  const text='x'.repeat(4998)+'אב\nגד\nסוף';
  const matches=syncWorker('אב\\nגד').scan(text).matches;
  assert.equal(matches.length,1);assert.equal(matches[0].offset,4998);assert.equal(matches[0].index,0);
+ assert.equal(matches[0].continuesToNextLine,true);
+ assert.match(matches[0].text,/אב\nגד$/);
+ const long=syncWorker('a[\\s\\S]*z').scan('a\n'+'x'.repeat(2000)+'z').matches[0];
+ assert.equal(long.text.length,700);
  assert.equal(syncWorker('סוף$').scan(text).matches[0].index,2);
 });
 

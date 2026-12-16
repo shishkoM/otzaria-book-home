@@ -106,6 +106,7 @@ const server = http.createServer((req,res)=>{
   await page.fill('#content-search','אב\\nגד');await page.locator('#content-search').press('Enter');
   await page.waitForFunction(()=>document.querySelector('#content-search-results').getAttribute('aria-busy')==='false'&&document.querySelectorAll('.content-result').length===1);
   assert.match(await page.locator('.content-result-ref').textContent(),/שורה 1/);
+  assert.match(await page.locator('.content-result-snippet').first().textContent(),/אב\nגד$/);
   await page.locator('.content-result').click();
   const opening=await page.evaluate(()=>window.__calls.filter(c=>c.method==='reader.openBook').at(-1).payload);
   assert.equal(opening.id,1);assert.equal(opening.index,0);assert.equal(opening.searchQuery,'אב\nגד');

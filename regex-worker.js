@@ -32,10 +32,15 @@ function scanText(text, limit) {
       cachedLineStart = lineStart;
     }
     const snippetStart = Math.max(lineStart, match.index - 120);
+    // Include the matching part of a later line, keeping the first line as
+    // the reader anchor and the existing bound even for enormous matches.
+    const matchEnd = match.index + match[0].length;
+    const snippetEnd = Math.min(snippetStart + 700, Math.max(lineEnd, matchEnd));
     matches.push({
       index: lineIndex,
       offset: match.index,
-      text: text.slice(snippetStart, Math.min(lineEnd, snippetStart + 700)).trim(),
+      text: text.slice(snippetStart, snippetEnd).trim(),
+      continuesToNextLine: matchEnd > lineEnd,
       match: match[0].slice(0, 120)
     });
     if (!match[0].length) matcher.lastIndex = advanceStringIndex(text, matcher.lastIndex);

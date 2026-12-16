@@ -2396,7 +2396,6 @@
       option.textContent = (i+1) + '. ' + resultSource(source) +
         (source.categoryPath && source.reference ? ' · ' + source.categoryPath : '');
       select.append(option);
-
     }
     searchUI('source-picker').classList.toggle('hidden', !siblings.length);
     searchUI('locations').classList.toggle('hidden', !siblings.length);
@@ -3279,6 +3278,7 @@
           ...identity, book: String(book.title || book.bookId || 'ספר'),
           bookId: String(book.bookId || book.title || ''), reference: `שורה ${match.index + 1}`,
           index: match.index, text: match.text, highlightQuery: match.match, openSearchQuery: match.match,
+          continuesToNextLine: match.continuesToNextLine === true,
           matchOffset: match.offset
         };
         // Keep distinct matches at different offsets on a single line while

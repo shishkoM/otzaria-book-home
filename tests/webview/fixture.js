@@ -122,6 +122,10 @@
       await until(()=>calls.includes('library.getBookContent') && $('.content-result')?.textContent.includes('גד') &&
         $('#content-search-results').getAttribute('aria-busy')==='false','Regex on selected card: '+$('#content-search-status').textContent);
       check(calls.filter(m=>m==='search.query').length===21,'local Regex Worker over file URL');
+      opened=null;
+      $('.content-result').click();
+      await until(()=>opened,'open Regex result');
+      check(opened.bookUid===hit.bookUid && opened.index===0 && opened.searchQuery==='אב\nגד','multiline search and exact anchor');
       emit('theme.changed',{mode:'dark',colorScheme:{primary:'#d4ab8a'},surfaces:{panel:'#201e1b'}});
       await wait(120);
       check(!calls.includes('network.fetchStream'),'offline');
