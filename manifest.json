@@ -4,7 +4,7 @@
   "name": "דף הבית",
   "version": "0.1.5",
   "stability": "beta",
-  "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וסמלי הכלים המקוריים בגוני חום",
+  "description": "דף בית משודרג לאוצריא עם חיפוש מלא, ניווט, ספרים שנסגרו, כרטיסים, ייבוא משערי תורה וסמלי תוספים לפי ערכת הנושא של אוצריא",
   "author": "shishko",
   "entrypoint": "index.html",
   "minAppVersion": "0.9.99",
@@ -22,10 +22,7 @@
     "plugin.open_other",
     "events.subscribe:reader.current_book_changed",
     "events.subscribe:settings.changed",
-    "app.info.read",
-    "ui.feedback",
-    "events.subscribe:plugin.permissions_changed",
-    "events.subscribe:theme.changed"
+    "events.subscribe:plugin.permissions_changed"
   ],
   "contributes": {
     "toolTab": {

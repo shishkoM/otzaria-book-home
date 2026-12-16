@@ -11,7 +11,7 @@
       <defs>
         <g id="card-outline" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round">
           <path d="M8 6.5Q9 5 11.5 5h17Q31 5 32 6.5"></path>
-          <rect x="4" y="10" width="32" height="25" rx="4.5" fill="currentColor" fill-opacity=".07"></rect>
+          <rect x="4" y="10" width="32" height="25" rx="4.5" fill="none"></rect>
         </g>
       </defs>
     </svg>
@@ -269,7 +269,7 @@
             <div id="show-hidden-plugins-wrap" class="plugin-add-wrap hidden">
               <button id="show-hidden-plugins" class="plugin-add-button" type="button" aria-label="הצגת תוספים מוסתרים" title="הצגת תוספים מוסתרים" aria-haspopup="dialog" aria-controls="hiddenPluginsDialog" aria-expanded="false">
                 <svg class="shortcut-plus" viewBox="0 0 40 40" aria-hidden="true" stroke="currentColor" stroke-linecap="round">
-                  <rect x="4" y="7.5" width="32" height="25" rx="4.5" fill="currentColor" fill-opacity=".07" stroke-width="2.25"></rect>
+                  <rect x="4" y="7.5" width="32" height="25" rx="4.5" fill="none" stroke-width="2.25"></rect>
                   <path d="M13.5 20h13M20 13.5v13" fill="none" stroke-width="2.5"></path>
                 </svg>
               </button>
@@ -356,9 +356,10 @@
             <span>הצג את כל התוספים<small>בכיבוי, אפשר לבחור אילו תוספים להסתיר. הבחירות הקודמות יישמרו.</small></span>
             <input type="checkbox" role="switch" name="showAll">
           </label>
-          <label>
+          <label id="home-store-row">
             <span>הצג את סמלי החנות כשיש חיבור לאינטרנט<small id="home-store-hint">התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.</small></span>
-            <input type="checkbox" role="switch" name="storeIcons">
+            <input type="checkbox" role="switch" name="storeIcons" aria-describedby="home-store-reason home-store-hint">
+            <span id="home-store-reason" hidden></span>
           </label>
         </section>
       </div>

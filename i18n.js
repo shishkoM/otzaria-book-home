@@ -65,6 +65,8 @@
     'הצג את כל התוספים':'Show all plugins',
     'בכיבוי, אפשר לבחור אילו תוספים להסתיר. הבחירות הקודמות יישמרו.':'Turn off to choose which plugins to hide. Your previous choices are kept.',
     'הצג את סמלי החנות כשיש חיבור לאינטרנט':'Show Store icons when online',
+    'סמלי התוספים הרגילים אינם זמינים':'Standard plugin icons are unavailable',
+    'סמלי החנות יוצגו אוטומטית כשיש חיבור לאינטרנט.':'Store icons will appear automatically when online.',
     'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.':'Images load from the Otzaria website. Tools icons appear when offline.',
     'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.':'Allow network access for this plugin in Otzaria to load Store icons.',
     'השינויים נשמרים אוטומטית':'Changes are saved automatically',

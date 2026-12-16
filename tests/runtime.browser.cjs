@@ -99,6 +99,22 @@ const fs = require('node:fs');
         on(event, callback) { (window.__handlers[event] ||= []).push(callback); },
         call(method, args = {}) {
           window.__calls.push({ method, args });
+          if (method === 'icons.resolve') {
+            const icons = {};
+            const color = window.iconColor || '#805438';
+            for (const name of args.names) {
+              if (name.startsWith('unknown')) { icons[name] = null; continue; }
+              const canvas = document.createElement('canvas');
+              canvas.width = canvas.height = 96;
+              const ctx = canvas.getContext('2d');
+              ctx.strokeStyle = color;
+              ctx.lineWidth = 6;
+              const inset = 8 + name.length % 16;
+              ctx.strokeRect(inset, 12, 96 - inset * 2, 72);
+              icons[name] = canvas.toDataURL();
+            }
+            return Promise.resolve({ success: true, data: { color, icons, size: 96 } });
+          }
           if (method === 'plugin.listInstalled') return Promise.resolve({ success: true, data: installed });
           if (method === 'storage.get') {
             if (args.key === 'home_page_plugin_icon_catalog_v1') return Promise.resolve({ success: true, data: catalog });
@@ -141,28 +157,31 @@ const fs = require('node:fs');
     await icons.locator('#cancelButton').click();
     await icons.waitForFunction(() => !document.querySelector('#groupDialog').open);
     await assertPlusOwnership(false);
-    await icons.waitForSelector('.plugin-shortcut-icon[data-icon-source="fluent"]');
-    assert.equal(await icons.locator('script[src="assets/tool-icons/catalog.js"]').count(), 1);
+    await icons.waitForSelector('.plugin-shortcut-icon[data-icon-source="otzaria"]');
+    assert.equal(await icons.locator('script[src="assets/tool-icons/catalog.js"]').count(), 0);
+    const batches = await icons.evaluate(() => window.__calls.filter(c => c.method === 'icons.resolve').map(c => c.args.names));
+    assert.deepEqual(batches, [['book_24_regular', 'fluent:book_24_regular', 'map_24_filled', 'otzaria:book_24_regular', 'puzzle_piece_24_regular', 'unknown_24_regular']]);
     await icons.evaluate(() => document.fonts.ready);
     const frame = icons.locator('.plugin-shortcut-icon').first();
     assert.equal(await frame.evaluate(n => getComputedStyle(n).borderTopWidth), '0px');
     assert.equal(await frame.evaluate(n => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
     const iconData = await icons.locator('.plugin-shortcut-icon').evaluateAll(nodes => nodes.slice(0, 6).map(node => ({
       source: node.dataset.iconSource, name: node.dataset.iconName,
-      glyph: node.firstElementChild.textContent, color: getComputedStyle(node.firstElementChild).color,
+      color: getComputedStyle(node.firstElementChild).color,
       background: getComputedStyle(node.firstElementChild).backgroundColor,
       mask: getComputedStyle(node.firstElementChild).maskImage
     })));
-    assert.deepEqual(iconData.map(x => x.source), ['otzaria', 'fluent', 'fluent', 'otzaria', 'fluent', 'host-tool-icon-fallback']);
-    assert.ok(iconData[0].mask.includes('data:image/svg+xml'));
-    assert.ok(iconData[1].glyph.codePointAt(0) > 0);
-    assert.notEqual(iconData[1].glyph, iconData[2].glyph);
-    assert.equal(iconData[1].color, 'rgb(128, 84, 56)');
+    assert.deepEqual(iconData.map(x => x.source), ['otzaria','otzaria','otzaria','otzaria','otzaria','initial']);
+    assert.deepEqual(iconData.slice(0, 5).map(x => x.name), batches[0].slice(0, 5));
+    assert.ok(iconData[0].mask.includes('data:image/png;base64,'));
+    assert.notEqual(iconData[0].mask, iconData[1].mask);
     assert.equal(iconData[0].background, 'rgb(128, 84, 56)');
-    assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentRegular')), true);
-    assert.equal(await icons.evaluate(() => document.fonts.check('36px HomeFluentFilled')), true);
-    await icons.evaluate(() => document.documentElement.dataset.themeMode = 'dark');
-    assert.equal(await icons.locator('.plugin-native-glyph').first().evaluate(node => getComputedStyle(node).color), 'rgb(212, 171, 138)');
+    assert.equal(await icons.locator('input[name=storeIcons]').isChecked(), false);
+    await icons.evaluate(() => {
+      window.iconColor = '#d4ab8a';
+      for (const cb of window.__handlers['theme.changed']) cb({mode:'dark', colorScheme:{primary:window.iconColor}});
+    });
+    assert.equal(await icons.locator('.plugin-native-icon').first().evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(212, 171, 138)');
     await icons.evaluate(() => {
       for (const callback of window.__handlers['plugin.suspended']) callback();
       for (const callback of window.__handlers['plugin.resumed']) callback();
@@ -187,7 +206,7 @@ const fs = require('node:fs');
     assert.equal(await icons.locator('#hiddenPluginsDialog').isVisible(), true);
     await icons.locator('#hiddenPluginsCancelButton').click();
     await assertPlusOwnership(true);
-    assert.equal(await hidden19.locator('.plugin-native-glyph').count(), 1);
+    await hidden19.locator('.plugin-native-icon').waitFor({state:'attached'});
     assert.equal(await icons.evaluate(() => window.__probes.length), 0);
     const originalHiddenIcon = await hidden19.locator('.plugin-shortcut-icon').elementHandle();
     await icons.locator('.plugin-shortcut-wrap[data-plugin-key="id:plugin-0"] .plugin-more').click();
@@ -235,7 +254,7 @@ const fs = require('node:fs');
       window.__installed.find(p => p.pluginId === 'plugin-1').toolTabIconName = 'fluent:home_24_filled';
       for (const callback of window.__handlers['plugin.resumed']) callback();
     });
-    await icons.waitForFunction(() => document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')?.dataset.iconName === 'home_24_filled');
+    await icons.waitForFunction(() => document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')?.dataset.iconName === 'fluent:home_24_filled');
     assert.equal(await beforeChange.evaluate(node => node === document.querySelector('[data-plugin-key="id:plugin-1"] .plugin-shortcut-icon')), true);
     assert.equal(await icons.evaluate(() => window.__calls.filter(call => call.method === 'network.fetchStream' || call.args?.key?.startsWith('home_page_plugin_icon_')).length), 0);
 
@@ -282,11 +301,29 @@ const fs = require('node:fs');
     assert.equal(await icons.locator('#add-card-menu').isVisible(), false);
     await icons.locator('#hiddenPluginsCancelButton').click();
     await assertPlusOwnership(true);
-    for (const mode of ['light', 'dark']) {
-      await icons.evaluate(mode => document.documentElement.dataset.themeMode = mode, mode);
-      const colors = await icons.locator('.card-shortcut-icon, .shortcut-plus').evaluateAll(
+    for (const mode of ['light', 'dark', 'alternate']) {
+      const dark = mode === 'dark';
+      const primary = dark ? '#d4ab8a' : mode === 'alternate' ? '#126182' : '#805438';
+      const expected = dark ? 'rgb(212, 171, 138)' : mode === 'alternate' ? 'rgb(18, 97, 130)' : 'rgb(128, 84, 56)';
+      await icons.evaluate(({dark, primary}) => {
+        window.iconColor = primary;
+        for (const cb of window.__handlers['theme.changed']) cb({
+          mode:dark?'dark':'light', radius:8, spacing:{smd:12,lg:24},
+          surfaces:{panel:dark?'#201e1b':'#f5ece5'},
+          colorScheme:{primary, onSurface:dark?'#fff5ec':'#181311'}
+        });
+      }, {dark, primary});
+      await icons.waitForSelector('.plugin-native-icon');
+      const colors = await icons.locator('.card-shortcut-icon, .card-initials, .shortcut-plus, .plugin-native-icon').evaluateAll(
         nodes => nodes.map(node => getComputedStyle(node).color));
-      assert.deepEqual([...new Set(colors)], [mode === 'dark' ? 'rgb(212, 171, 138)' : 'rgb(128, 84, 56)']);
+      assert.deepEqual([...new Set(colors)], [expected]);
+      const fills = await icons.locator('#card-outline rect, #show-hidden-plugins .shortcut-plus rect').evaluateAll(
+        nodes => nodes.map(node => getComputedStyle(node).fill));
+      assert.deepEqual(fills, ['none','none']);
+      assert.equal(await icons.locator('.card-initials').first().evaluate(n => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+      if (process.env.TEST_ARTIFACT_DIR) {
+        await icons.locator('.home-main-column').screenshot({path:path.join(process.env.TEST_ARTIFACT_DIR, 'icons-' + mode + '.png')});
+      }
     }
     const metrics = await icons.evaluate(() => ['.card-shortcut', '.plugin-shortcut-wrap:not(.hidden) button', '#add-card', '#show-hidden-plugins']
       .map(selector => {
@@ -326,6 +363,6 @@ const fs = require('node:fs');
     }
     await icons.close();
     assert.deepEqual(errors, []);
-    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; offline brown tool icons, exact namespace precedence and no Store image work; hidden plugin persistence, local icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
+    console.log('Runtime browser integration passed: early/stable finder results, immediate cancellation, exact opening; host PNGs, theme colors, clear cards and no Store traffic; hidden plugin persistence, resolved icons, multi-selection, save failure and uninstall; card + ownership, card creation and independent + menus.');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

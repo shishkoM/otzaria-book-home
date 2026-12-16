@@ -9,7 +9,6 @@
   let hiddenPluginPreferencesLoaded = false;
   let hiddenPluginPreferencesPromise = null;
   let hiddenPluginPreferencesSaving = false;
-  const DEFAULT_PLUGIN_ICON = 'assets/fluent-icons/puzzle_piece_24_regular.svg';
   let pluginInstalledSyncPromise = null;
   let pluginInstalledSyncPending = false;
   const CARDS_STORAGE_KEY = 'home_page_cards_v1';
@@ -3432,20 +3431,40 @@
     settingsStatus.classList.toggle('error', error);
   }
 
+  // This override is local to the running host. Never write it to preferences.
+  let toolIconsUnavailable = false;
+
+  function useStoreIcons() {
+    return toolIconsUnavailable || homeSettings.storeIcons;
+  }
+
   function syncHomeSettingsControls() {
     const network = grantedPermissions.has('network.access');
     for (const control of settingsDialog.querySelectorAll('input[role="switch"]')) {
       const unsupported = control.name === 'newHome' && !supportsNewHome;
-      control.checked = !unsupported && homeSettings[control.name];
+      const store = control.name === 'storeIcons';
+      control.checked = store ? useStoreIcons() : !unsupported && homeSettings[control.name];
       control.disabled = !homeSettingsReady || unsupported ||
-        (control.name === 'storeIcons' && !network && !control.checked);
+        (store && (toolIconsUnavailable || (!network && !control.checked)));
     }
     document.getElementById('home-new-hint').textContent = t(supportsNewHome
       ? 'בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.'
       : 'פתיחת כמה דפי בית זמינה מאוצריא 0.9.99.');
-    document.getElementById('home-store-hint').textContent = t(network
-      ? 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.'
-      : 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.');
+    const storeRow = document.getElementById('home-store-row');
+    const reason = document.getElementById('home-store-reason');
+    storeRow.classList.toggle('store-forced', toolIconsUnavailable);
+    if (toolIconsUnavailable) {
+      reason.textContent = t('סמלי התוספים הרגילים אינם זמינים');
+      storeRow.title = reason.textContent;
+    } else {
+      reason.textContent = '';
+      storeRow.removeAttribute('title');
+    }
+    document.getElementById('home-store-hint').textContent = t(!network
+      ? 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.'
+      : toolIconsUnavailable
+        ? 'סמלי החנות יוצגו אוטומטית כשיש חיבור לאינטרנט.'
+        : 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.');
   }
 
   function applyHomeSettings(value) {
@@ -3461,7 +3480,7 @@
       applyHiddenPluginVisibility();
     }
     syncHomeSettingsControls();
-    if (previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
+    if (!toolIconsUnavailable && previous.storeIcons !== value.storeIcons) void refreshStoreConnectivity();
   }
 
   async function readHomeSettings() {
@@ -3509,6 +3528,7 @@
 
   async function saveHomeSetting(name, checked) {
     if (homeSettingsSaving || !homeSettingsReady || !Object.hasOwn(homeSettingsDefaults, name)) return;
+    if (name === 'storeIcons' && toolIconsUnavailable) return;
     homeSettingsSaving = true;
     showHomeSettingsStatus('שומר שינויים…');
     const save = async () => {
@@ -7020,76 +7040,112 @@
     }
   }
 
-  // Resolve exactly as Otzaria's pluginIconFromName does. The host reports
-  // the actual tool icon name, including the host's own puzzle fallback.
-  // Never guess from a plugin's name, Store image, or filename.
-  function resolveInstalledToolIcon(reportedName, hostVersion = contentSearchHostVersion) {
-    const catalog = window.BOOK_HOME_TOOL_ICONS;
-    const raw = typeof reportedName === 'string' ? reportedName : '';
-    const match = /^(?:(otzaria|fluent):)?([a-z0-9_]+_24_(regular|filled|light))$/.exec(raw);
-    if (!catalog || !match) return null;
-    const [, prefix, name, variant] = match;
-    const version = String(hostVersion || '').split('+')[0];
-    const legacy = /^0\.9\.98(?:\.[01])?$/.test(version);
-    if (prefix !== 'fluent') {
-      const sprites = catalog.otzaria?.[legacy ? 'legacy' : 'current'];
-      const original = Object.hasOwn(sprites || {}, name) ? name :
-        (!legacy && Object.hasOwn(catalog.aliases || {}, name) ? catalog.aliases[name] : '');
-      const svg = original && Object.hasOwn(sprites || {}, original) ? sprites[original] : null;
-      if (svg) return { kind: 'otzaria', name: original, svg };
-      if (prefix === 'otzaria') return null;
-    }
-    const glyphs = catalog.fluent?.[variant];
-    const codepoint = Object.hasOwn(glyphs || {}, name) ? glyphs[name] : null;
-    return Number.isInteger(codepoint) && codepoint > 0 && codepoint <= 0x10ffff
-      ? { kind: 'fluent', name, variant, codepoint } : null;
+  // Otzaria #7434 accepts the exact names from plugin.listInstalled, including
+  // namespace prefixes. Use the host's rendered silhouette with the home tint.
+  let resolvedToolIcons = new Map();
+  let iconRequestSequence = 0;
+  let toolIconsPending = false;
+
+  async function decodeToolIcon(src) {
+    if (typeof src !== 'string' || src.length > 128 * 1024 ||
+        !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(src)) return false;
+    const image = document.createElement('img');
+    image.src = src;
+    try {
+      await image.decode();
+      return image.naturalWidth > 0 && image.naturalHeight > 0;
+    } catch { return false; }
   }
 
-  let iconCatalogRequested = false;
-
-  function scheduleToolIconCatalog() {
-    if (iconCatalogRequested || window.BOOK_HOME_TOOL_ICONS) return;
-    iconCatalogRequested = true;
-    const load = () => {
-      const script = document.createElement('script');
-      script.src = 'assets/tool-icons/catalog.js';
-      script.onload = () => {
-        if (!window.BOOK_HOME_TOOL_ICONS) return;
-        // Read the current DOM: shortcuts may have changed during loading.
-        for (const node of pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')) {
-          const name = node.dataset.reportedIconName;
-          if (name && node.dataset.iconSource !== 'store') renderInstalledPluginToolIcon(node, { toolTabIconName: name });
-        }
-      };
-      script.onerror = () => {
-        iconCatalogRequested = false;
-        script.remove();
-      };
-      document.head.append(script);
-    };
-    if (window.requestIdleCallback) window.requestIdleCallback(load, { timeout: 400 });
-    else setTimeout(load, 0);
+  async function resolveToolIcons(names, current) {
+    const result = new Map();
+    const unique = [...new Set(names.filter(name => typeof name === 'string' && name.length && name.length <= 128))];
+    for (let i = 0; i < unique.length && current(); i += 64) {
+      const batch = unique.slice(i, i + 64);
+      let timeout;
+      try {
+        const resolveBatch = async () => {
+          const data = unwrapHostResponse(await window.Otzaria.call('icons.resolve', { names: batch }));
+          const icons = data?.icons;
+          if (!current() || !icons || typeof icons !== 'object' || Array.isArray(icons)) return [];
+          const color = /^#[a-f0-9]{6}$/i.test(data.color) ? data.color : '';
+          return Promise.all(batch.map(async name => {
+            const src = Object.hasOwn(icons, name) ? icons[name] : null;
+            return await decodeToolIcon(src) ? [name, { src, color }] : null;
+          }));
+        };
+        const decoded = await Promise.race([
+          resolveBatch(),
+          new Promise(resolve => { timeout = setTimeout(() => resolve(null), 5000); })
+        ]);
+        if (!decoded || !current()) break;
+        for (const item of decoded) if (item) result.set(...item);
+      } catch (error) {
+        // Older WebViews reject the method. Don't retry an unsupported API
+        // for every batch, and retain any successful results from earlier ones.
+        if (/not_supported|unknown_method|method_not_found/i.test(error?.code || error?.message)) break;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    return result;
   }
 
   function renderInstalledPluginToolIcon(container, installedPlugin) {
-    const reported = typeof installedPlugin?.toolTabIconName === 'string' ? installedPlugin.toolTabIconName : '';
-    if (reported) scheduleToolIconCatalog();
-    const icon = resolveInstalledToolIcon(reported);
+    const reported = String(installedPlugin?.toolTabIconName || '');
+    const icon = resolvedToolIcons.get(reported);
     const glyph = document.createElement('span');
     glyph.setAttribute('aria-hidden', 'true');
-    if (icon?.kind === 'fluent') {
-      glyph.className = 'plugin-native-glyph plugin-native-glyph--' + icon.variant;
-      glyph.textContent = String.fromCodePoint(icon.codepoint);
-    } else {
+    if (icon) {
       glyph.className = 'plugin-native-icon';
-      const url = icon?.svg ? 'data:image/svg+xml,' + encodeURIComponent(icon.svg) : DEFAULT_PLUGIN_ICON;
-      glyph.style.setProperty('--plugin-icon-url', `url("${url}")`);
+      glyph.style.setProperty('--plugin-icon-url', 'url("' + icon.src + '")');
+    } else {
+      const name = installedPlugin?.name || container.closest('.plugin-shortcut')?.dataset.pluginName || '';
+      glyph.className = 'plugin-icon-initial';
+      glyph.setAttribute('data-i18n-skip', '');
+      glyph.textContent = Array.from(name.trim())[0] || '…';
     }
     container.replaceChildren(glyph);
-    container.dataset.iconSource = icon?.kind || 'host-tool-icon-fallback';
-    container.dataset.iconName = icon?.name || 'puzzle_piece_24_regular';
+    container.dataset.iconSource = icon ? 'otzaria' : 'initial';
+    container.dataset.iconName = icon ? reported : '';
     container.dataset.reportedIconName = reported;
     updateHiddenPluginPreview(container);
+  }
+
+  async function syncPluginIconSources() {
+    const sequence = ++iconRequestSequence;
+    const generation = runtimeGeneration;
+    const current = () => sequence === iconRequestSequence && generation === runtimeGeneration && runtimeBackgroundActive();
+    const nodes = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')];
+    toolIconsPending = true;
+    const icons = await resolveToolIcons(nodes.map(node => node.dataset.reportedIconName), current);
+    if (!current()) return;
+    toolIconsPending = false;
+
+    const previous = resolvedToolIcons;
+    resolvedToolIcons = icons;
+    // Both interfaces report the same primary. The theme event is authoritative
+    // during theme changes, even if a previous PNG is still being decoded.
+    const primary = icons.values().next().value?.color;
+    if (primary && !lastHostTheme?.colorScheme?.primary) {
+      document.documentElement.style.setProperty('--color-primary', primary);
+    }
+    for (const node of nodes) {
+      if (!node.isConnected || node.dataset.iconSource === 'store') continue;
+      const name = node.dataset.reportedIconName;
+      const before = previous.get(name), after = icons.get(name);
+      if (before?.src !== after?.src || before?.color !== after?.color) {
+        renderInstalledPluginToolIcon(node, { toolTabIconName: name });
+      }
+    }
+
+    // A single unknown name must not override the user's choice for all
+    // plugins. An empty launcher also tells us nothing about SDK support.
+    const wasStore = useStoreIcons();
+    toolIconsUnavailable = nodes.length > 0 && icons.size === 0;
+    syncHomeSettingsControls();
+    if (wasStore !== useStoreIcons()) void refreshStoreConnectivity();
+    else void syncStoreIcons();
   }
 
   let pluginSnackTimer = null;
@@ -7551,8 +7607,8 @@
     return null;
   }
 
-  // Store images are an explicit opt-in. Keep the local Tools glyph in place
-  // until the corresponding image is loaded, including for hidden shortcuts.
+  // A user preference or missing host icons selects Store images. Keep the
+  // current thumbnail until its replacement loads, even for hidden shortcuts.
   const STORE_ORIGIN = 'https://otzaria.org';
   let hostOffline = false;
   let hostConnectivityKnown = false;
@@ -7563,7 +7619,7 @@
   let storeRetryAfter = 0;
 
   function storeAllowed() {
-    return homeSettings.storeIcons && grantedPermissions.has('network.access') &&
+    return useStoreIcons() && grantedPermissions.has('network.access') &&
       !hostOffline && navigator.onLine !== false;
   }
 
@@ -7572,7 +7628,7 @@
   async function refreshStoreConnectivity() {
     const generation = ++connectivityGeneration;
     storeConnectivityPending = false;
-    if (!homeSettings.storeIcons || !grantedPermissions.has('network.access') || navigator.onLine === false) {
+    if (!useStoreIcons() || !grantedPermissions.has('network.access') || navigator.onLine === false) {
       hostConnectivityKnown = false;
       return syncStoreIcons();
     }
@@ -7961,7 +8017,7 @@
     });
     pluginShortcuts.replaceChildren(fragment, showHiddenPluginsWrap);
     applyHiddenPluginVisibility();
-    syncStoreIcons();
+    void syncPluginIconSources();
     pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
   }
 
@@ -8041,7 +8097,7 @@
       }
       pluginShortcuts.append(fragment, showHiddenPluginsWrap);
       applyHiddenPluginVisibility();
-      syncStoreIcons();
+      void syncPluginIconSources();
       pluginsStatus.textContent = installed.length ? '' : 'לא נמצאו תוספים מותקנים.';
     } catch (error) {
       console.warn('[home-page] Could not sync installed plugins incrementally', error);
@@ -8433,7 +8489,7 @@
   }
 
   function applyTheme(theme) {
-    if (!theme || !theme.colorScheme) return;
+    if (!theme?.colorScheme || !Object.keys(theme.colorScheme).length) return;
     lastHostTheme = theme;
 
     const root = document.documentElement;
@@ -10204,6 +10260,7 @@
     runtimePaused = false;
     pumpBookMetadataQueue();
     if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
+    if (toolIconsPending && runtimeBackgroundActive()) void syncPluginIconSources();
   }
 
   refreshClosedHistoryButton.addEventListener('click', () => void loadClosedHistory({ force: true, resetExpansion: true }));
@@ -10346,7 +10403,7 @@
     void ensureReferenceFinderSettings();
     void Promise.all([settingsReady, syncGrantedPermissions(payload?.permissions)]).then(() => {
       syncHomeSettingsControls();
-      if (homeSettings.storeIcons && !hostConnectivityKnown && !storeConnectivityPending) void refreshStoreConnectivity();
+      if (useStoreIcons() && !hostConnectivityKnown && !storeConnectivityPending) void refreshStoreConnectivity();
       initializeInstalledPluginShortcutsOnce();
     });
     void settingsReady.then(registerHomeNewTabPage);
@@ -10482,12 +10539,16 @@
 
   function applyHostLanguage(language, direction = null) {
     if (!language) return false;
+    const previousDirection = document.documentElement.dir;
     const isEnglish = /^en(?:-|$)|^english/i.test(String(language));
     window.HomeI18n?.setLanguage(language, direction || (isEnglish ? 'ltr' : 'rtl'));
     // These two search placeholders are host-facing static UI and must not
     // depend on MutationObserver timing. Force them after every language sync.
     applyStaticLanguageUi(isEnglish);
     if (lastHostTheme) applyTheme(lastHostTheme);
+    if (previousDirection !== document.documentElement.dir && pluginShortcutsInitializedThisInstance) {
+      void syncPluginIconSources();
+    }
     document.dispatchEvent(new CustomEvent('book-home-language-applied', {
       detail: { language: isEnglish ? 'en' : 'he', direction: document.documentElement.dir }
     }));
@@ -10526,7 +10587,10 @@
     void syncHostLanguage(payload);
   });
 
-  window.Otzaria.on('theme.changed', applyTheme);
+  window.Otzaria.on('theme.changed', theme => {
+    applyTheme(theme);
+    if (pluginShortcutsInitializedThisInstance) void syncPluginIconSources();
+  });
 
 
 

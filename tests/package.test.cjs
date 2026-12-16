@@ -45,6 +45,6 @@ print(json.dumps({'files':len(packager.RUNTIME_FILES),'sha256':digest1}))
 `;
     const result = spawnSync(process.env.PYTHON || 'python3', ['-c', code], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).files, 25);
+    assert.equal(JSON.parse(result.stdout).files, 7);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });

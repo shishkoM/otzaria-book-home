@@ -43,6 +43,31 @@ const root = path.resolve(__dirname, '..');
           if (method === 'app.getConnectivity') return ok({ isOfflineMode:window.offlineMode, hasNetwork:true, isOnline:!window.offlineMode });
           if (method === 'app.getGrantedPermissions') return ok({permissions:['network.access']});
           if (method === 'plugin.listInstalled') return ok(plugins);
+          if (method === 'icons.resolve' && window.iconFailure === 'unsupported') {
+            return Promise.resolve({success:false,error:{code:'error.not_supported',message:'icons.resolve'}});
+          }
+          if (method === 'icons.resolve' && window.iconFailure === 'empty') return ok({ icons: {} });
+          if (method === 'icons.resolve' && window.iconFailure === 'null') return ok({ icons: {book_24_regular:null} });
+          if (method === 'icons.resolve' && window.iconFailure === 'broken') return ok({icons:{book_24_regular:'data:image/png;base64,iVBORw0KGgoAAAAA'}});
+          if (method === 'icons.resolve' && window.iconFailure === 'delayed') {
+            return new Promise(resolve => { window.releaseIcons = () => resolve({success:true,data:{icons:{}}}); });
+          }
+          if (method === 'icons.resolve') {
+            const icons = {};
+            const color = window.iconColor || '#805438';
+            for (const name of args.names) {
+              if (name.startsWith('unknown')) { icons[name] = null; continue; }
+              const canvas = document.createElement('canvas');
+              canvas.width = canvas.height = 96;
+              const ctx = canvas.getContext('2d');
+              ctx.strokeStyle = color;
+              ctx.lineWidth = 6;
+              const inset = 8 + name.length % 16;
+              ctx.strokeRect(inset, 12, 96 - inset * 2, 72);
+              icons[name] = canvas.toDataURL();
+            }
+            return Promise.resolve({ success: true, data: { color, icons, size: 96 } });
+          }
           if (method === 'reader.getCurrentState') return ok({ openTabs:[{toolId:'book-home',isSelf:false},{toolId:'book-home',isSelf:true},{toolId:'two'}] });
           if (method === 'search.getOptions') return ok({});
           if (method === 'network.fetchStream') return (async function* () {
@@ -70,6 +95,7 @@ const root = path.resolve(__dirname, '..');
       await a.waitForFunction(({name,value}) => JSON.parse(localStorage.getItem('sdk:home_page_preferences_v1')||'{}')[name] === value, {name,value});
     };
     await a.waitForSelector('#open-new-home');
+    await a.waitForSelector('[data-icon-source=otzaria]');
     assert.deepEqual(await registration(),{enabled:true,newTab:true});
     assert.equal(await a.locator('.plugin-shortcut:visible').count(),3);
     assert.equal(await a.locator('.plugin-more:visible').count(),0);
@@ -148,6 +174,84 @@ const root = path.resolve(__dirname, '..');
     await a.evaluate(()=>window.failSearch=false);
     await a.click('#content-search-submit');
     await a.waitForFunction(()=>window.calls.some(c=>c.method==='reader.closeTab' && c.args.index===1));
+    // A host without the icon API must force only the effective preference.
+    await a.evaluate(() => { window.failWrite=false; window.iconFailure='unsupported'; window.events['plugin.permissions_changed']({permissions:['network.access']}); });
+    const forced = a.locator('#home-store-row');
+    const store = a.locator('input[name=storeIcons]');
+    const reason = 'סמלי התוספים הרגילים אינם זמינים';
+    const savedStore = () => a.evaluate(() => JSON.parse(localStorage.getItem('sdk:home_page_preferences_v1')).storeIcons);
+    const waitForStore = () => a.waitForFunction(()=>document.querySelectorAll('#plugin-shortcuts [data-icon-source=store]').length===2);
+    await waitForStore();
+    await a.click('#home-settings');
+    await forced.hover();
+    assert.equal(await forced.getAttribute('title'), reason);
+    assert.equal(await forced.evaluate(node => getComputedStyle(node).filter), 'grayscale(1)');
+    assert.equal(await store.isChecked(), true);
+    assert.equal(await store.isDisabled(), true);
+    await forced.click();
+    assert.equal(await store.isChecked(), true);
+    await toggle('closeHome',false);
+    assert.equal(await savedStore(),false);
+    assert.equal(await a.locator('[data-plugin-key="id:one"] [data-icon-source=store]').count(),1);
+    assert.equal(await a.locator('[data-plugin-key="id:three"] [data-icon-source=initial]').count(),1);
+    if (process.env.TEST_ARTIFACT_DIR) await a.screenshot({path:path.join(process.env.TEST_ARTIFACT_DIR,'store-forced.png')});
+    await a.evaluate(()=>window.events['plugin.permissions_changed']({permissions:[]}));
+    await a.waitForFunction(()=>document.querySelectorAll('#plugin-shortcuts [data-icon-source=initial]').length===3);
+    assert.equal(await store.isChecked(),true);
+    assert.equal(await store.isDisabled(),true);
+    assert.match(await a.locator('#home-store-hint').textContent(), /גישה לרשת/);
+    const beforeOffline = await count('network.fetchStream');
+    const checks = await count('icons.resolve');
+    await a.evaluate(()=>{
+      window.offlineMode=true;
+      window.events['plugin.permissions_changed']({permissions:['network.access']});
+    });
+    await a.waitForFunction(n=>window.calls.filter(c=>c.method==='icons.resolve').length>n, checks);
+    assert.equal(await count('network.fetchStream'),beforeOffline);
+    await a.evaluate(()=>{
+      window.offlineMode=false;
+      window.events['settings.changed']({key:'key-offline-mode',newValue:false});
+    });
+    await waitForStore();
+    const refreshIcons = mode => a.evaluate(value => {
+      window.iconFailure=value;
+      window.events['theme.changed']({mode:'light',colorScheme:{primary:'#805438'}});
+    },mode);
+    const waitForNative = async () => {
+      await a.waitForFunction(()=>document.querySelectorAll('#plugin-shortcuts [data-icon-source=otzaria]').length===3);
+      assert.equal(await store.isDisabled(),false);
+      assert.equal(await store.isChecked(),false);
+      assert.equal(await forced.getAttribute('title'),null);
+      assert.equal(await savedStore(),false);
+    };
+    await refreshIcons(null);
+    await waitForNative();
+    for (const mode of ['null','empty','broken']) {
+      await refreshIcons(mode);
+      await waitForStore();
+      assert.equal(await store.isChecked(),true);
+      assert.equal(await store.isDisabled(),true);
+      assert.equal(await forced.getAttribute('title'),reason);
+      await refreshIcons(null);
+      await waitForNative();
+    }
+    await refreshIcons('delayed');
+    await a.waitForFunction(()=>typeof window.releaseIcons==='function');
+    await refreshIcons(null);
+    await a.evaluate(()=>window.releaseIcons());
+    await waitForNative();
+    await toggle('storeIcons',true);
+    await waitForStore();
+    await refreshIcons('unsupported');
+    await a.waitForFunction(()=>document.querySelector('#home-store-row.store-forced'));
+    await refreshIcons(null);
+    await a.waitForFunction(()=>!document.querySelector('input[name=storeIcons]').disabled);
+    assert.equal(await store.isChecked(),true);
+    assert.equal(await savedStore(),true);
+    assert.equal(await a.locator('#plugin-shortcuts [data-icon-source=store]').count(),2);
+    await toggle('storeIcons',false);
+    await waitForNative();
+
     await a.goto(home+'?older');
     await a.click('#home-settings');
     assert.deepEqual(await registration(),{enabled:true});
@@ -156,6 +260,6 @@ const root = path.resolve(__dirname, '..');
     await a.setViewportSize({width:340,height:430});
     assert.equal(await a.locator('#homeSettingsDialog').evaluate(n=>n.scrollWidth<=n.clientWidth),true);
     assert.deepEqual(errors,[]);
-    console.log('Home settings passed: two tabs, persistence, direct search, optional network, hidden Store images, offline fallback, failed saves, older host.');
+    console.log('Home settings passed: two tabs, persistence, direct search, optional network, hidden Store images, offline fallback, failed saves, older host, automatic fallback, permission changes and recovery.');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

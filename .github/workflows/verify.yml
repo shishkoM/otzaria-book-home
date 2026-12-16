@@ -24,11 +24,6 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Prepare pinned icon assets
-        run: |
-          python3 -m venv "$RUNNER_TEMP/icon-venv"
-          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
-          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
@@ -43,16 +38,15 @@ jobs:
           cmp book-home-0.1.5.otzplugin /tmp/book-home-first.otzplugin
       - name: Record package checksum
         run: sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
-      - name: Measure packaged icons
+      - name: Verify design and runtime files in the installation package
         run: |
-          python3 - <<'PYTHON' >> "$GITHUB_STEP_SUMMARY"
-          import zipfile, os
-          path = 'book-home-0.1.5.otzplugin'
-          with zipfile.ZipFile(path) as z:
-              icons = [i for i in z.infolist() if i.filename.startswith('assets/tool-icons/')]
-              print('Plugin bytes:', os.path.getsize(path))
-              print('Compressed tool icon payload bytes:', sum(i.compress_size for i in icons))
+          python3 - <<'PYTHON'
+          import zipfile
+          with zipfile.ZipFile('book-home-0.1.5.otzplugin') as archive:
+              assert not any(key.startswith("assets/") or key.lower().endswith((".svg",".woff",".woff2",".ttf")) for key in archive.namelist())
+              archive.extractall('artifacts/verified-plugin')
           PYTHON
+          node scripts/check-design.cjs artifacts/verified-plugin
       - name: Upload installable plugin
         uses: actions/upload-artifact@v4
         with:
@@ -81,11 +75,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Prepare pinned icon assets
-        run: |
-          python3 -m venv "$RUNNER_TEMP/icon-venv"
-          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
-          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - uses: actions/download-artifact@v4
         with:
           name: book-home-0.1.5
@@ -124,13 +113,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Prepare pinned icon assets
-        run: |
-          python3 -m venv "$RUNNER_TEMP/icon-venv"
-          "$RUNNER_TEMP/icon-venv/bin/pip" install --disable-pip-version-check fonttools==4.60.1
-          "$RUNNER_TEMP/icon-venv/bin/python" scripts/build-tool-icons.py
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
+      - run: npm run check
       - run: npm run package
       - run: npm run test:browser -- --package book-home-0.1.5.otzplugin --stress
         env:

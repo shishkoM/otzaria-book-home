@@ -17,7 +17,7 @@ function fixture({ merged = false, items = [], methods = [], fields = '', offlin
   };
 }
 
-test('current name-only SDK retains the bundled icon path', async () => {
+test('current name-only SDK has no published icon method', async () => {
   assert.deepEqual(await checkIconApi(fixture()), { found: [], unavailable: [] });
 });
 
