@@ -5,6 +5,9 @@ const { checkIconApi } = require('../scripts/check-icon-api.cjs');
 
 function fixture({ merged = false, items = [], methods = [], fields = '', offline = false } = {}) {
   return async url => {
+    if (url.endsWith('/commits/dev')) return Response.json({sha:'1'.repeat(40)});
+    if (url.endsWith('/issues/7433')) return Response.json({state:'open'});
+    if (url.startsWith('https://raw.')) assert.ok(url.includes('/'+'1'.repeat(40)+'/'));
     if (url.endsWith('/pulls/7434')) return Response.json({ merged });
     if (url.includes('/search/issues')) return Response.json({ items });
     if (url.endsWith('/spec.json')) return offline ? new Response('', { status: 503 })

@@ -4,37 +4,52 @@
 const fs = require('node:fs');
 const repo = 'Otzaria/otzaria';
 const api = 'https://api.github.com';
-const dev = 'https://raw.githubusercontent.com/' + repo + '/dev';
+const path = require('node:path');
 const related = encodeURIComponent('repo:' + repo + ' is:pr is:merged in:title,body 7433');
 
-async function checkIconApi(request = fetch) {
+async function checkIconApi(request = fetch, evidence = {}) {
   async function read(url, json = true) {
-    const response = await request(url, { signal: AbortSignal.timeout(8000) });
+    const headers = {};
+    if (process.env.ICON_TOKEN && new URL(url).origin === api) headers.Authorization = 'Bearer ' + process.env.ICON_TOKEN;
+    const response = await request(url, { headers, signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     return json ? response.json() : response.text();
   }
 
+  const apiRoot = api + '/repos/' + repo;
+  const revision = read(apiRoot + '/commits/dev').then(commit => {
+    if (!/^[a-f0-9]{40}$/.test(commit.sha)) throw new Error('No dev revision');
+    evidence.sha = commit.sha;
+    return 'https://raw.githubusercontent.com/' + repo + '/' + commit.sha;
+  });
   const checks = {
+    async issue() {
+      const issue = await read(apiRoot + '/issues/7433');
+      if (!['open','closed'].includes(issue.state)) throw new Error('Missing issue status');
+      evidence.issue7433 = issue.state;
+    },
     async pr() {
       const pr = await read(api + '/repos/' + repo + '/pulls/7434');
       if (typeof pr.merged !== 'boolean') throw new Error('Missing PR status');
+      evidence.merged7434 = pr.merged;
       return pr.merged ? 'PR #7434 merged' : null;
     },
     async relatedPRs() {
       const result = await read(api + '/search/issues?q=' + related);
       if (result.incomplete_results) throw new Error('Partial PR search');
       const ids = result.items.map(item => item.number).filter(id => Number.isInteger(id) && id !== 7434);
+      evidence.relatedMerged = ids;
       return ids.length ? 'Merged PRs referencing #7433: #' + ids.join(', #') : null;
     },
     async sdk() {
-      const spec = await read(dev + '/docs/plugin-sdk/spec.json');
+      const spec = await read(await revision + '/docs/plugin-sdk/spec.json');
       const methods = [...spec.apiMethods, ...spec.undocumentedApiMethods];
       if (!methods.includes('plugin.listInstalled')) throw new Error('Unexpected SDK format');
       return methods.some(name => /icon|glyph|^(?:plugin|ui|app)\..*(?:image|asset|svg)/i.test(name))
         ? 'Icon-related SDK method found on dev' : null;
     },
     async installed() {
-      const bridge = await read(dev + '/lib/plugins/bridge/plugin_bridge_adapter.dart', false);
+      const bridge = await read(await revision + '/lib/plugins/bridge/plugin_bridge_adapter.dart', false);
       // The fonts bridge has a distinct listInstalled case in the same file.
       const cases = bridge.matchAll(/case ['"]listInstalled['"]:([\s\S]*?)(?=\n\s*(?:case |default:))/g);
       const body = Array.from(cases, match => match[1]).find(text => /['"]pluginId['"]\s*:/.test(text));
@@ -50,16 +65,24 @@ async function checkIconApi(request = fetch) {
   const results = await Promise.allSettled(entries.map(([, check]) => check()));
   const found = results.map(r => r.value).filter(Boolean);
   const unavailable = results.flatMap((r, i) => r.status === 'rejected' ? [entries[i][0]] : []);
+  evidence.failures = Object.fromEntries(results.flatMap((r,i) => r.status === 'rejected'
+    ? [[entries[i][0], String(r.reason?.message || 'unavailable')]] : []));
   return { found, unavailable };
 }
 
 if (require.main === module) {
-  checkIconApi().then(({ found, unavailable }) => {
+  const evidence = {};
+  checkIconApi(fetch, evidence).then(({ found, unavailable }) => {
+    if (process.env.ICON_REPORT) {
+      fs.mkdirSync(path.dirname(process.env.ICON_REPORT), { recursive:true });
+      fs.writeFileSync(process.env.ICON_REPORT, JSON.stringify({ ...evidence, found, unavailable }, null, 2) + '\n');
+    }
     const lines = [];
     if (found.length) lines.push(...found, 'Review the merged API and update the icon renderer before distribution.');
     if (unavailable.length) lines.push('Incomplete upstream check: ' + unavailable.join(', ') + '. Verify manually.');
     if (!lines.length) lines.push('No merge of #7434 or equivalent icon API detected on dev.');
-    const message = lines.join(' ');
+    const message = lines.join(' ') + ' Revision: ' + (evidence.sha || 'unavailable') +
+      ' | #7433: ' + (evidence.issue7433 || 'unavailable') + ' | #7434 merged: ' + (evidence.merged7434 ?? 'unknown');
     console.log((process.env.GITHUB_ACTIONS && (found.length || unavailable.length) ? '::warning::' : '') + message);
     if (process.env.GITHUB_STEP_SUMMARY) {
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,

@@ -15,17 +15,28 @@ permissions:
 
 jobs:
   deterministic:
+    outputs:
+      digest: ${{ steps.installable.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+        env:
+          ICON_REPORT: artifacts/upstream-icons.json
+          ICON_TOKEN: ${{ github.token }}
+      - name: Keep upstream revision and icon API status
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: icon-api
+          path: artifacts/upstream-icons.json
       - run: npm test
       - run: npm run measure:selection
       - run: npm run measure:runtime
@@ -37,7 +48,10 @@ jobs:
           npm run package
           cmp book-home-0.1.5.otzplugin /tmp/book-home-first.otzplugin
       - name: Record package checksum
-        run: sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
+        id: installable
+        run: |
+          sha256sum book-home-0.1.5.otzplugin > book-home-0.1.5.sha256
+          echo "digest=$(cut -d' ' -f1 book-home-0.1.5.sha256)" >> "$GITHUB_OUTPUT"
       - name: Verify design and runtime files in the installation package
         run: |
           python3 - <<'PYTHON'
@@ -48,7 +62,7 @@ jobs:
           PYTHON
           node scripts/check-design.cjs artifacts/verified-plugin
       - name: Upload installable plugin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: book-home-0.1.5
           path: |
@@ -59,12 +73,15 @@ jobs:
 
   publish:
     name: Publish installable plugin
-    needs: [deterministic, browser]
+    needs: [deterministic, browser, webview]
     if: >-
       ${{
         !cancelled() &&
         needs.deterministic.result == 'success' &&
-        (needs.browser.result == 'success' || needs.browser.result == 'skipped') &&
+        needs.browser.result == 'success' &&
+        needs.webview.result == 'success' &&
+        needs.deterministic.outputs.digest != '' &&
+        needs.browser.outputs.digest == needs.deterministic.outputs.digest &&
         github.ref == 'refs/heads/main' &&
         (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       }}
@@ -72,16 +89,19 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: book-home-0.1.5
           path: dist
       - name: Verify downloaded installation package
         working-directory: dist
+        env:
+          EXPECTED: ${{ needs.browser.outputs.digest }}
         run: |
+          echo "$EXPECTED  book-home-0.1.5.otzplugin" | sha256sum --check --strict
           sha256sum --check --strict book-home-0.1.5.sha256
           python3 ../scripts/package.py --verify book-home-0.1.5.otzplugin
       - name: Publish direct plugin download
@@ -105,23 +125,58 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   browser:
-    if: (github.event_name == 'workflow_dispatch' && inputs.browser) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[browser]'))
+    outputs:
+      digest: ${{ steps.evidence.outputs.digest }}
+    if: >-
+      github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && inputs.browser) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[browser]'))
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps chromium
-      - run: npm run check
+      - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run package
       - run: npm run test:browser -- --package book-home-0.1.5.otzplugin --stress
         env:
           HEAP_SNAPSHOTS: 1
-      - uses: actions/upload-artifact@v4
-        if: always() && github.ref != 'refs/heads/gold-tool-icons'
+      - id: evidence
+        run: node scripts/verify-release.cjs artifacts/browser-suite.json book-home-0.1.5.otzplugin
+      - uses: actions/upload-artifact@v6
+        if: always()
         with:
           name: browser-verification
+          path: artifacts/
+
+  webview:
+    name: Windows WebView2 with SDK fixture
+    needs: deterministic
+    if: >-
+      github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && inputs.browser) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[browser]'))
+    runs-on: windows-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: book-home-0.1.5
+          path: dist
+      - name: Exercise the verified archive in WebView2
+        env:
+          EXPECTED: ${{ needs.deterministic.outputs.digest }}
+        run: |
+          $archive = (Resolve-Path dist/book-home-0.1.5.otzplugin).Path
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw "Wrong archive" }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, "$PWD/site")
+          dotnet run --project tests/webview --configuration Release -- "$PWD/site/index.html" "$PWD/artifacts"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: windows-webview2
           path: artifacts/
