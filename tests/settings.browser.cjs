@@ -11,11 +11,13 @@ const root = path.resolve(__dirname, '..');
     const context = await browser.newContext({ viewport: { width: 1024, height: 740 } });
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     // Synthetic, shared WebView origin. No network requests leave this fixture.
+    const images = [];
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.origin === 'https://home.test') {
         return route.fulfill({ path: path.join(root, url.pathname.slice(1)) });
       }
+      if (route.request().resourceType() === 'image') images.push(url.pathname);
       if (url.origin === 'https://otzaria.org' && ['/icon.png', '/logo.webp'].includes(url.pathname)) {
         return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' });
       }
@@ -25,6 +27,7 @@ const root = path.resolve(__dirname, '..');
       window.events = {};
       window.calls = [];
       window.offlineMode = false;
+      window.denied = location.search.includes('denied');
       if (location.search.includes('no-icons')) window.iconFailure = 'unsupported';
       const plugins = ['one', 'two', 'three'].map(pluginId => ({pluginId, name:pluginId, toolTabIconName:'book_24_regular'}));
       window.Otzaria = {
@@ -70,8 +73,10 @@ const root = path.resolve(__dirname, '..');
             return Promise.resolve({ success: true, data: { color, icons, size: 96 } });
           }
           if (method === 'reader.getCurrentState') return ok({ openTabs:[{toolId:'book-home',isSelf:false},{toolId:'book-home',isSelf:true},{toolId:'two'}] });
+          if (method === 'plugin.setNewTabPage') return ok(!window.denied);
           if (method === 'search.getOptions') return ok({});
           if (method === 'network.fetchStream') return (async function* () {
+            if (window.holdCatalog) await new Promise(resolve => window.releaseCatalog = resolve);
             yield { type:'response', status:200 };
             yield { type:'data',body:JSON.stringify([{pluginId:'one', image:'/icon.png'},{pluginId:'two',image:null},{pluginId:'three',image:'/unavailable.png'}]) };
           })();
@@ -131,12 +136,14 @@ const root = path.resolve(__dirname, '..');
     await a.evaluate(()=>window.offlineMode=true);
     await toggle('storeIcons',true);
     assert.equal(await count('network.fetchStream'),0);
+    assert.deepEqual(images, []);
     await a.evaluate(()=>{
       window.offlineMode=false;
       window.events['settings.changed']({key:'key-offline-mode',newValue:false});
     });
     await a.waitForFunction(()=>document.querySelectorAll('[data-icon-source=store]').length===2);
     assert.equal(await a.locator('[data-plugin-key="id:two"] img').getAttribute('src'),'https://otzaria.org/logo.webp');
+    assert.ok(images.includes('/icon.png') && images.includes('/logo.webp'));
     await a.click('#homeSettingsClose');
     await a.click('#show-hidden-plugins');
     await a.waitForSelector('#hiddenPluginsGrid .hidden-plugin-preview img');
@@ -185,6 +192,7 @@ const root = path.resolve(__dirname, '..');
     await waitForStore();
     await a.click('#home-settings');
     await forced.hover();
+    assert.equal(await a.locator('#home-store-reason').innerText(), reason);
     assert.equal(await forced.getAttribute('title'), reason);
     assert.equal(await forced.evaluate(node => getComputedStyle(node).filter), 'grayscale(1)');
     assert.equal(await store.isChecked(), true);
@@ -204,6 +212,7 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await store.isChecked(),true);
     assert.equal(await store.isDisabled(),true);
     assert.match(await a.locator('#home-store-hint').textContent(), /גישה לרשת/);
+    const imageCount = images.length;
     const beforeOffline = await count('network.fetchStream');
     const checks = await count('icons.resolve');
     await a.evaluate(()=>{
@@ -212,6 +221,7 @@ const root = path.resolve(__dirname, '..');
     });
     await a.waitForFunction(n=>window.calls.filter(c=>c.method==='icons.resolve').length>n, checks);
     assert.equal(await count('network.fetchStream'),beforeOffline);
+    assert.equal(images.length,imageCount);
     await a.evaluate(()=>{
       window.offlineMode=false;
       window.events['settings.changed']({key:'key-offline-mode',newValue:false});
@@ -265,6 +275,20 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await store.isChecked(),true);
     assert.equal(await forced.getAttribute('title'),reason);
     assert.equal(await a.evaluate(()=>localStorage.getItem('sdk:home_page_preferences_v1')), null);
+    await a.goto(home+'?denied');
+    await a.click('#home-settings');
+    await a.waitForSelector('#home-registration-error');
+    await a.evaluate(()=>{ window.denied=false; window.holdCatalog=true; });
+    await a.click('#home-registration-retry');
+    await a.locator('#home-registration').waitFor({state:'hidden'});
+    const beforeLate = images.length;
+    await toggle('storeIcons',true);
+    await a.waitForFunction(()=>!!window.releaseCatalog);
+    await a.evaluate(()=>window.events['plugin.permissions_changed']({permissions:[]}));
+    await a.evaluate(()=>window.releaseCatalog());
+    await a.waitForSelector('[data-icon-source=otzaria]');
+    assert.equal(images.length,beforeLate);
+    await toggle('storeIcons',false);
     await a.goto(home+'?older');
     await a.click('#home-settings');
     assert.deepEqual(await registration(),{enabled:true});

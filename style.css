@@ -55,6 +55,39 @@
   --radius-pill: var(--radius);
 }
 
+/* The host's inline roles always win. These defaults only fill missing roles. */
+:root[data-theme-mode="dark"] {
+  --color-primary: #d0bcff;
+  --color-on-primary: #381e72;
+  --color-primary-container: #4f378b;
+  --color-on-primary-container: #eaddff;
+  --color-secondary: #ccc2dc;
+  --color-on-secondary: #332d41;
+  --color-secondary-container: #4a4458;
+  --color-on-secondary-container: #e8def8;
+  --color-tertiary: #efb8c8;
+  --color-on-tertiary: #492532;
+  --color-tertiary-container: #633b48;
+  --color-on-tertiary-container: #ffd8e4;
+  --color-surface: #141218;
+  --color-on-surface: #e6e0e9;
+  --color-on-surface-variant: #cac4d0;
+  --color-surface-container-lowest: #0f0d13;
+  --color-surface-container-low: #1d1b20;
+  --color-surface-container: #211f26;
+  --color-surface-container-high: #2b2930;
+  --color-surface-container-highest: #36343b;
+  --color-outline: #938f99;
+  --color-outline-variant: #49454f;
+  --color-error: #f2b8b5;
+  --color-on-error: #601410;
+  --color-error-container: #8c1d18;
+  --color-on-error-container: #f9dedc;
+  --color-inverse-surface: #e6e0e9;
+  --color-on-inverse-surface: #322f35;
+  --color-inverse-primary: #6750a4;
+  --color-surface-tint: var(--color-primary);
+}
 @media (pointer: coarse) { :root { --tap-target: 48px; } }
 
 * {
@@ -995,7 +1028,7 @@ dialog {
 
 .search-field:focus-within {
   border-color: var(--color-primary);
-  outline: 0.125rem solid var(--color-primary-container);
+  outline: 0.125rem solid var(--color-primary);
   outline-offset: 0.0625rem;
 }
 
@@ -2430,6 +2463,19 @@ html[dir="ltr"] .content-search-scope {
 }
 .home-settings-body input:checked::before { width: 1rem; height: 1rem; background: var(--color-on-primary); }
 .home-settings-body input:disabled { opacity: .55; cursor: not-allowed; }
+#home-store-reason[hidden] { display: none; }
+#home-registration:not(.hidden) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: .5rem;
+  font-size: .85rem;
+  color: var(--color-on-error-container);
+  background: var(--color-error-container);
+  border-radius: var(--radius);
+}
+#home-registration-error { flex: 1 1 12rem; }
 .home-settings-body label.store-forced {
   cursor: not-allowed;
   filter: grayscale(1);

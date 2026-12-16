@@ -3453,6 +3453,7 @@
     const storeRow = document.getElementById('home-store-row');
     const reason = document.getElementById('home-store-reason');
     storeRow.classList.toggle('store-forced', toolIconsUnavailable);
+    reason.hidden = !toolIconsUnavailable;
     if (toolIconsUnavailable) {
       reason.textContent = t('סמלי התוספים הרגילים אינם זמינים');
       storeRow.title = reason.textContent;
@@ -3515,15 +3516,28 @@
     catch { /* Suspended or isolated WebViews read again on activation. */ }
   }
 
+  let registrationSequence = 0;
+  const retryRegistration = document.getElementById('home-registration-retry');
+  retryRegistration.addEventListener('click', () => void registerHomeNewTabPage());
+
   async function registerHomeNewTabPage() {
-    // Older hosts ignore newTab and still send the original page_opened event.
-    const options = { enabled: true };
+    const sequence = ++registrationSequence;
+    const options = { enabled:true };
     if (homeSettingsReady && supportsNewHome) options.newTab = homeSettings.newHome;
+    retryRegistration.disabled = true;
+    let accepted = false;
     try {
-      unwrapHostResponse(await window.Otzaria.call('plugin.setNewTabPage', options));
+      accepted = unwrapHostResponse(await window.Otzaria.call('plugin.setNewTabPage', options)) === true;
     } catch (error) {
       console.warn('[home-page] Could not register as the native new-tab page', error);
     }
+    if (sequence !== registrationSequence) return;
+    retryRegistration.disabled = false;
+    const banner = document.getElementById('home-registration');
+    const message = t('אוצריא לא אישרה לדף הבית לטפל בלחיצות על הפלוס. ההעדפה לא השתנתה.');
+    document.getElementById('home-registration-error').textContent = accepted ? '' : message;
+    banner.classList.toggle('hidden', accepted);
+    if (!accepted && !settingsDialog.open) showPluginSnack(message);
   }
 
   async function saveHomeSetting(name, checked) {
@@ -7191,12 +7205,14 @@
           resolveBatch(),
           new Promise(resolve => { timeout = setTimeout(() => resolve(null), 5000); })
         ]);
-        if (!decoded || !current()) break;
+        if (!decoded) { result.transient = true; break; }
+        if (!current()) break;
         for (const item of decoded) if (item) result.set(...item);
       } catch (error) {
         // Older WebViews reject the method. Don't retry an unsupported API
         // for every batch, and retain any successful results from earlier ones.
         if (/not_supported|unknown_method|method_not_found/i.test(error?.code || error?.message)) break;
+        if (error?.retryable || /timeout|rate_limited|unavailable/.test(error?.code)) result.transient = true;
       } finally {
         clearTimeout(timeout);
       }
@@ -7225,7 +7241,9 @@
     updateHiddenPluginPreview(container);
   }
 
-  async function syncPluginIconSources() {
+  let toolRetryTimer;
+  async function syncPluginIconSources(retry = true) {
+    clearTimeout(toolRetryTimer);
     const sequence = ++iconRequestSequence;
     const generation = runtimeGeneration;
     const current = () => sequence === iconRequestSequence && generation === runtimeGeneration && runtimeBackgroundActive();
@@ -7234,6 +7252,11 @@
     const icons = await resolveToolIcons(nodes.map(node => node.dataset.reportedIconName), current);
     if (!current()) return;
     toolIconsPending = false;
+    if (retry && icons.transient) {
+      toolRetryTimer = setTimeout(() => {
+        if (current()) void syncPluginIconSources(false);
+      }, 3500);
+    }
 
     const previous = resolvedToolIcons;
     resolvedToolIcons = icons;
@@ -7747,6 +7770,7 @@
     }
     if (!runtimeBackgroundActive()) return;
     hostConnectivityKnown = false;
+    stopStoreRequests();
     storeConnectivityPending = true;
     try {
       const info = unwrapHostResponse(await window.Otzaria.call('app.getConnectivity', {}));
@@ -8625,6 +8649,10 @@
       scrim: cs.scrim
     };
 
+    // A partial dark theme must not inherit light surfaces left by the previous host event.
+    for (const key of Array.from(root.style)) {
+      if (key.startsWith('--color-') || key.startsWith('--surface-')) root.style.removeProperty(key);
+    }
     // Mirror every Material color role supplied by Otzaria. Existing CSS uses
     // the standard roles, while future host roles become available automatically.
     for (const [key, value] of Object.entries(cs)) {
@@ -10413,6 +10441,7 @@
     ++connectivityGeneration;
     storeConnectivityPending = false;
     hostConnectivityKnown = false;
+    clearTimeout(toolRetryTimer);
     stopStoreRequests();
     stopClosedBooksMonitor();
     // Non-stream SDK calls may already be running, but no queued request or

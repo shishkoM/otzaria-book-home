@@ -4,6 +4,8 @@
   // UI-only translations. Torah/book/plugin/card names and user content are
   // intentionally not translated unless the surrounding UI phrase is known.
   const EN = {
+    "אוצריא לא אישרה לדף הבית לטפל בלחיצות על הפלוס. ההעדפה לא השתנתה.": "Otzaria did not grant control of the + button to Home. Your preference has not changed.",
+    "נסה שוב": "Try again",
     "לא ניתן לאמת את המהדורה. יש לבדוק את מזהי הספרים בכרטיס.": "Could not verify this edition. Check the book IDs in the card.",
     "בדיקת מהדורות": "Verify editions",
     "שמור שינויים מאומתים": "Save verified changes",

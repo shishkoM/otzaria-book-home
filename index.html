@@ -336,8 +336,12 @@
           <h3>כרטיסיות</h3>
           <label>
             <span>פתח דף בית חדש בכל לחיצה על הפלוס<small id="home-new-hint">בכיבוי, הפלוס של אוצריא יחזור לדף הבית הפתוח.</small></span>
-            <input type="checkbox" role="switch" name="newHome">
+            <input type="checkbox" role="switch" name="newHome" aria-describedby="home-new-hint home-registration-error">
           </label>
+          <div id="home-registration" class="hidden">
+            <span id="home-registration-error" role="status"></span>
+            <button type="button" class="secondary-button" id="home-registration-retry">נסה שוב</button>
+          </div>
           <label>
             <span>סגור את דף הבית לאחר פתיחת תוכן<small>רק הכרטיסייה שממנה נפתח ספר, כרטיס או תוסף תיסגר.</small></span>
             <input type="checkbox" role="switch" name="closeHome">
@@ -357,9 +361,8 @@
             <input type="checkbox" role="switch" name="showAll">
           </label>
           <label id="home-store-row">
-            <span>הצג את סמלי החנות כשיש חיבור לאינטרנט<small id="home-store-hint">התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.</small></span>
+            <span>הצג את סמלי החנות כשיש חיבור לאינטרנט<small id="home-store-reason" hidden></small><small id="home-store-hint">התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.</small></span>
             <input type="checkbox" role="switch" name="storeIcons" aria-describedby="home-store-reason home-store-hint">
-            <span id="home-store-reason" hidden></span>
           </label>
         </section>
       </div>

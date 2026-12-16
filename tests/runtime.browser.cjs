@@ -306,18 +306,39 @@ const fs = require('node:fs');
     assert.equal(await icons.locator('#add-card-menu').isVisible(), false);
     await icons.locator('#hiddenPluginsCancelButton').click();
     await assertPlusOwnership(true);
-    for (const mode of ['light', 'dark', 'alternate']) {
-      const dark = mode === 'dark';
+    for (const mode of ['light', 'dark', 'alternate', 'full-dark']) {
+      const dark = mode.endsWith('dark');
       const primary = dark ? '#d4ab8a' : mode === 'alternate' ? '#126182' : '#805438';
       const expected = dark ? 'rgb(212, 171, 138)' : mode === 'alternate' ? 'rgb(18, 97, 130)' : 'rgb(128, 84, 56)';
-      await icons.evaluate(({dark, primary}) => {
+      await icons.evaluate(({dark, primary, mode}) => {
         window.iconColor = primary;
         for (const cb of window.__handlers['theme.changed']) cb({
           mode:dark?'dark':'light', radius:8, spacing:{smd:12,lg:24},
           surfaces:{panel:dark?'#201e1b':'#f5ece5'},
-          colorScheme:{primary, onSurface:dark?'#fff5ec':'#181311'}
+          colorScheme:{primary, onSurface:dark?'#fff5ec':'#181311',
+            ...(mode==='dark'?{}:{onSurfaceVariant:dark?'#eee0d5':'#463b33',surface:dark?'#211e1a':'#fffaf4',
+              surfaceContainerHighest:dark?'#403a37':'#eee0d5',outline:dark?'#bcafa7':'#736257',
+              onPrimary:dark?'#402100':'#ffffff',primaryContainer:dark?'#633512':'#ffdbc9'})}
         });
-      }, {dark, primary});
+      }, {dark, primary, mode});
+      await icons.focus('#book-search');
+      const contrast = await icons.evaluate(() => {
+        const rgb = css => css.match(/[\d.]+/g).map(Number);
+        const over = ([r,g,b,a=1],bg) => [r,g,b].map((v,i)=>v*a + bg[i]*(1-a));
+        const bg = n => n ? over(rgb(getComputedStyle(n).backgroundColor),bg(n.parentElement)) : [255,255,255];
+        const lum = c => c.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+          .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],.05);
+        const ratio = (fg,b) => Math.max(lum(fg)/lum(b), lum(b)/lum(fg));
+        const field = document.querySelector('#book-search').closest('.search-field');
+        const panel = bg(field.parentElement);
+        return [...['#search-help','.reference-personal-books','#book-search','#content-search'].map(selector=>{
+          const el = document.querySelector(selector);
+          const color = getComputedStyle(el,el.matches('input')?'::placeholder':null).color;
+          return ratio(over(rgb(color),bg(el)),bg(el));
+        }),ratio(over(rgb(getComputedStyle(field).outlineColor),panel),panel)];
+      });
+      console.log('Text and focus contrast',mode,contrast.map(n=>n.toFixed(2)));
+      assert.ok(contrast.every((v,i)=>v >= (i===4?3:4.5)));
       await icons.waitForSelector('#plugin-shortcuts .plugin-native-icon:visible');
       assert.equal(await icons.locator('#plugin-shortcuts .plugin-native-icon').count(), 5);
       assert.equal(await icons.locator('#plugin-shortcuts .plugin-native-icon:visible').count(), 4);
