@@ -4483,6 +4483,7 @@
       const candidate = parseCardsStorageCandidate(data, source);
       if (!candidate || !Number.isInteger(candidate.schemaVersion) || candidate.schemaVersion < 0) throw Error();
       if (candidate.schemaVersion > CARDS_SCHEMA_VERSION) return { source, problem: 'future' };
+      if (data.updatedAt != null && !Number.isFinite(Date.parse(data.updatedAt))) throw Error();
       const trash = data.trash ?? [];
       if (!Array.isArray(trash) || (candidate.schemaVersion === 3 && !Array.isArray(data.trash))) throw Error();
       const clean = (item) => {
@@ -4492,6 +4493,10 @@
               item.layoutRules.length !== card.layoutRules.length)) ||
             item.books.some(book => book.positions != null && (!Array.isArray(book.positions) ||
               book.positions.some(p => !Number.isSafeInteger(p?.index) || p.index < 0)))) throw Error();
+        if (cardLayoutProblem(card.layoutRules, card.books) ||
+            (candidate.schemaVersion >= 3 && (!item.id || typeof item.id !== 'string' ||
+             !['ask','skip','move','reopen'].includes(item.conflictDefault) ||
+             item.books.some(book => !['fixed','last'].includes(book.positionMode))))) throw Error();
         return card;
       };
       const active = candidate.cards.map(clean);
@@ -4522,7 +4527,7 @@
     const selected = !sdk.state || local.updatedAt > sdk.updatedAt ? local : sdk;
     const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code);
     return {
-      problem, raw, sdkKey: sdk.key, localKey: local.key, updatedAt: selected.updatedAt || 0,
+      problem, raw, sdkKey: sdk.key, localKey: local.key, source: selected.source, updatedAt: selected.updatedAt || 0,
       state: selected.state || { cards: [], trash: [] }
     };
   }
@@ -4587,7 +4592,7 @@
     // A changed copy that disappeared, or a local-only change without a
     // corresponding primary, is ambiguous. Keep the draft for review.
     if (changed) {
-      if (!current.sdkKey || current.sdkKey === cardBaseline.sdkKey ||
+      if (current.source !== 'sdk' || !current.sdkKey || current.sdkKey === cardBaseline.sdkKey ||
           (current.localKey !== cardBaseline.localKey && current.localKey !== current.sdkKey)) throw staleCardsError();
       if (pendingCardsSave) throw staleCardsError();
       entry.merged = true;
@@ -4597,7 +4602,7 @@
       updatedAt: new Date(Math.max(Date.now(), current.updatedAt + 1)).toISOString(), ...state };
     const serialized = JSON.stringify(envelope);
     const response = await window.Otzaria.call('storage.set', { key: CARDS_STORAGE_KEY, value: envelope });
-    if (unwrapHostResponse(response) === false) throw new Error('Card storage was refused');
+    if (unwrapHostResponse(response) !== true) throw new Error('Card storage was not acknowledged');
     let localSaved = false;
     try {
       if (localStorage.getItem(CARDS_STORAGE_KEY) === current.raw) {
@@ -4742,6 +4747,7 @@
     restore.classList.toggle('hidden', !cardTrash.length);
     restore.disabled = !cardTrash.length;
     if (!cardTrash.some(entry => entry.id === undoCardId)) undoCard.classList.add('hidden');
+    addCardMenu.querySelector('[data-card-action="backup"]').disabled = cardsDataQuarantined;
   }
 
   function renderCards() {
@@ -7766,7 +7772,10 @@
       undoCard.classList.remove('hidden');
       undoCardTimer = setTimeout(() => undoCard.classList.add('hidden'), 10000);
     } catch (error) {
-      if (error.code === 'CARD_SAVE_STALE_INSTANCE') showCardReadWarning('stale');
+      if (error.code === 'CARD_SAVE_STALE_INSTANCE') {
+        if (!cardsDataQuarantined) showCardReadWarning('stale');
+        if (cardEditor.open) document.getElementById('card-conflict').classList.remove('hidden');
+      }
       setCardStatus('העברה לסל המחזור נכשלה.', true);
     }
   }
@@ -7847,6 +7856,10 @@
   }
 
   function showCardBackup() {
+    if (cardsDataQuarantined || !cardBaseline) {
+      document.getElementById('retry-cards').focus();
+      return;
+    }
     showCardManager('גיבוי וייבוא כרטיסים', 'ייצוא כרטיסים', 'ייבוא כרטיסים', exportCardBackup, importCardBackup);
     managerMessage.textContent = t('כרטיסים פעילים') + ' ' + cards.length + ' · ' + t('סל המחזור') + ' ' + cardTrash.length;
     managerList.textContent = t('הגיבוי כולל כרטיסים מוסתרים, מיקומי קריאה ונתיבי ספרים. יש לשמור אותו במקום פרטי.');

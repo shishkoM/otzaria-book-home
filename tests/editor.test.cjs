@@ -165,13 +165,13 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
   assert.equal(f.run('activeCardsSave.serialized.includes("one")'), true);
   assert.equal(f.run('pendingCardsSave.serialized.includes("two")'), true);
   f.run("cards[0].name = 'mutated-after-capture'");
-  requests[0].resolve({});
+  requests[0].resolve(true);
   const receipt1 = await first;
   await turn();
   assert.equal(receipt1.revision, 1);
   assert.equal(requests.length, 2);
   assert.equal(requests[1].payload.value.cards[0].name, 'two', 'queued snapshot cannot observe later live mutations');
-  requests[1].resolve({});
+  requests[1].resolve(true);
   const receipt2 = await second;
   assert.equal(receipt2.revision, 2);
   assert.equal(f.run('activeCardsSave'), null);
@@ -201,7 +201,7 @@ test('failed older dual-store save cannot roll back a newer queued state, and qu
   await firstFailure;
   await turn();
   assert.equal(requests.length, 2);
-  requests[1].resolve({});
+  requests[1].resolve(true);
   assert.equal((await second).sdkSaved, true);
   f.run('cardsFutureStorageBlocked = true');
   await assert.rejects(f.run('saveCards()'), /newer schema/);

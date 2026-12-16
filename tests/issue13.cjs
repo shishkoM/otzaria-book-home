@@ -134,6 +134,65 @@ module.exports = async function verifyCards(browser, address) {
       assert.equal(writes,2);
       await finish();
     }
+    primary=base();
+    const keys=await view();
+    await keys.evaluate(()=>{
+      window.activation=[];
+      window.identifications=0;
+      const call=window.Otzaria.call;
+      window.Otzaria.call=(method,payload)=>{
+        if (method==='library.resolveBooks') window.identifications++;
+        if (method==='reader.openBook') return Promise.resolve(false);
+        return call(method,payload);
+      };
+      // At event bubbling time an immediate open has already marked the button busy.
+      document.addEventListener('click',e=>{
+        const b=e.target.closest('.card-shortcut');
+        if (b) window.activation.push([e.detail,b.disabled]);
+      });
+    });
+    for (const key of ['Enter','Space']) {
+      await keys.press('.card-shortcut',key);
+      await keys.waitForSelector('.card-shortcut:enabled');
+    }
+    assert.deepEqual(await keys.evaluate(()=>window.activation),[[0,true],[0,true]]);
+    await keys.dblclick('.card-shortcut');
+    await keys.waitForSelector('#groupDialog[open]');
+    await keys.waitForTimeout(260);
+    assert.equal(await keys.evaluate(()=>window.identifications),2);
+    await finish();
+
+    // Conflicting edits must remain visible until the user chooses a copy.
+    primary=base();
+    const left=await view(), right=await view();
+    for (const [page,name] of [[left,'First'],[right,'Second']]) {
+      await page.locator('.card-shortcut').dblclick();
+      await page.fill('#groupName',name);
+    }
+    await left.click('#saveGroupButton');
+    await left.waitForSelector('#groupDialog',{state:'hidden'});
+    await right.click('#saveGroupButton');
+    await right.waitForSelector('#card-copy-draft');
+    assert.equal(await right.inputValue('#groupName'),'Second');
+    assert.equal(primary.cards[0].name,'First');
+    await right.click('#card-copy-draft');
+    await right.waitForSelector('#card-conflict',{state:'hidden'});
+    await right.click('#saveGroupButton');
+    await right.waitForSelector('#groupDialog',{state:'hidden'});
+    assert.equal(primary.cards.length,2);
+    assert.notEqual(primary.cards[0].id,primary.cards[1].id);
+    assert.equal(primary.cards[0].name,'First');
+    assert.match(primary.cards[1].name,/Second/);
+    await finish();
+
+    primary=base();
+    const corrupt=await view({local:{...base(),cards:[{id:'bad',books:[null]}]}});
+    await corrupt.waitForSelector('#retry-cards');
+    assert.deepEqual(await names(corrupt),['A']);
+    assert.match(await corrupt.textContent('#card-read-warning'),/פגום/);
+    assert.equal(writes,0);
+    await finish();
+
     for (const kind of ['eight','repeat','nine']) {
       const books=Array.from({length:kind==='nine'?9:8},(_,i)=>book(i+1));
       if (kind==='repeat') books.splice(1,0,{...book(1),positionMode:'last'});
@@ -190,6 +249,38 @@ module.exports = async function verifyCards(browser, address) {
     await p.waitForSelector('#card-manager',{state:'hidden'});
     const archive=file;
     assert.deepEqual(JSON.parse(file).cards,primary.cards);
+    // A second view restores a selection while the first is confirming
+    // permanent deletion. The first must refresh, never erase that change.
+    await p.evaluate(()=>window.options.failWrite=false);
+    await remove(p);
+    await p.waitForSelector('#undo-card-delete');
+    const second=await view();
+    await menu(p,'trash');
+    await p.click('#card-manager-extra');
+    await menu(second,'trash');
+    await second.click('#card-manager-accept');
+    await second.waitForSelector('#card-manager',{state:'hidden'});
+    const restored=structuredClone(primary);
+    await p.click('#card-manager-accept');
+    await p.waitForSelector('#card-manager',{state:'hidden'});
+    assert.deepEqual(primary,restored);
+    assert.equal(primary.trash.length,0);
+    assert.deepEqual(await names(p),['A']);
+    await remove(p);
+    await p.waitForSelector('#undo-card-delete');
+    await p.click('#undo-card-delete');
+    await p.waitForSelector('.card-shortcut');
+    assert.deepEqual(primary.cards[0],original);
+    await remove(p);
+    await p.waitForSelector('#undo-card-delete');
+    await menu(p,'trash');
+    await p.click('#card-manager-extra');
+    await p.click('#card-manager-accept');
+    await p.waitForSelector('#card-manager',{state:'hidden'});
+    assert.equal(primary.trash.length,0);
+    assert.equal(primary.cards.length,1);
+    assert.equal(primary.cards[0].hiddenFromHome,true);
+    assert.equal(await p.locator('#restore-card').isDisabled(),true);
     await finish();
     primary=null;
     const target=await view();

@@ -146,3 +146,19 @@ test('another card cannot start while the first holds the reader lock',async()=>
  await h.ctx.openCard(card([book(3,30)],[],{id:'other'}),null);
  await first;assert.deepEqual(layout(h),[[[1,10],[2,20]]]);
 });
+
+test('two parallel identification batches finish out of order without changing card order',async()=>{
+  const { ctx }=setup();
+  const gates=[];
+  ctx.window.Otzaria.call=(method,payload)=>{
+    assert.equal(method,'library.resolveBooks');
+    return new Promise(resolve=>gates.push(()=>resolve(payload.items.map(item=>book(item.id)))));
+  };
+  const input=Array.from({length:200},(_,index)=>book(index+1));
+  const resolution=ctx.resolveCardBooksCanonical(input,{parallel:true});
+  assert.equal(gates.length,2);
+  gates[1]();
+  await Promise.resolve();
+  gates[0]();
+  assert.deepEqual(plain(await resolution).map(b=>b.bookUid),input.map(b=>b.bookUid));
+});
