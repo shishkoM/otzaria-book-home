@@ -14,12 +14,12 @@ const root = path.resolve(__dirname, '..');
     const images = [];
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
-      if (url.origin === 'https://home.test') {
+      if (['https://home.test','http://127.0.0.1:38380'].includes(url.origin)) {
         return route.fulfill({ path: path.join(root, url.pathname.slice(1)) });
       }
       if (route.request().resourceType() === 'image') images.push(url.pathname);
       if (url.origin === 'https://otzaria.org' && ['/icon.png', '/logo.webp'].includes(url.pathname)) {
-        return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' });
+        return route.fulfill({ headers:{'Access-Control-Allow-Origin':'*'}, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' });
       }
       return route.abort();
     });
@@ -27,6 +27,14 @@ const root = path.resolve(__dirname, '..');
       window.events = {};
       window.calls = [];
       window.offlineMode = false;
+      const recovery = location.search.includes('recovery');
+      const permissions = recovery ? ['network.access', 'fs.user_files.read'] : ['network.access'];
+      if (recovery) {
+        window.revision = 1;
+        window.requests = [];
+        window.revoked = [];
+        localStorage.setItem('sdk:home_page_preferences_v1',JSON.stringify({showAll:false}));
+      }
       window.denied = location.search.includes('denied');
       if (location.search.includes('no-icons')) window.iconFailure = 'unsupported';
       const plugins = ['one', 'two', 'three'].map(pluginId => ({pluginId, name:pluginId, toolTabIconName:'book_24_regular'}));
@@ -45,7 +53,7 @@ const root = path.resolve(__dirname, '..');
             return ok(true);
           }
           if (method === 'app.getConnectivity') return ok({ isOfflineMode:window.offlineMode, hasNetwork:true, isOnline:!window.offlineMode });
-          if (method === 'app.getGrantedPermissions') return ok({permissions:['network.access']});
+          if (method === 'app.getGrantedPermissions') return ok({permissions});
           if (method === 'plugin.listInstalled') return ok(plugins);
           if (method === 'icons.resolve' && window.iconFailure === 'unsupported') {
             return Promise.resolve({success:false,error:{code:'error.not_supported',message:'icons.resolve'}});
@@ -75,10 +83,42 @@ const root = path.resolve(__dirname, '..');
           if (method === 'reader.getCurrentState') return ok({ openTabs:[{toolId:'book-home',isSelf:false},{toolId:'book-home',isSelf:true},{toolId:'two'}] });
           if (method === 'plugin.setNewTabPage') return ok(!window.denied);
           if (method === 'search.getOptions') return ok({});
+          if (method === 'network.fetchFile') {
+            if (!window.revision) return Promise.resolve({success:false,error:{code:'error.not_supported'}});
+            window.requests.push(args.url);
+            const path = new URL(args.url).pathname;
+            let kind = 'blue', delay = false;
+            if (path.endsWith('/image')) {
+              const count = window.requests.filter(url => new URL(url).pathname === path &&
+                new URL(url).searchParams.get('v') === String(window.revision)).length;
+              if (window.revision === 1) {
+                kind = count === 1 ? 'white' : 'green';
+                delay = count === 2;
+              } else if (window.revision === 2) {
+                kind = ['clear','broken'][count - 1] || 'purple';
+              } else delay = true;
+            } else if (path === '/unavailable.png' && window.requests.filter(url=>url === args.url).length === 1) {
+              kind = 'broken';
+            }
+            const token = kind + '-' + window.requests.length;
+            const file = {token, url:'http://127.0.0.1:38381/f/book-home/' + token};
+            if (!delay) return ok(file);
+            return new Promise(resolve => {
+              window.releaseImage = () => { window.releaseImage = null; resolve(ok(file)); };
+            });
+          }
+          if (method === 'fs.revokeFile') { window.revoked.push(args.token); return ok(true); }
           if (method === 'network.fetchStream') return (async function* () {
+            if (location.search.includes('catalog-retry') && !window.catalogFailed) {
+              window.catalogFailed = true;
+              yield {type:'response', status:503};
+              return;
+            }
             if (window.holdCatalog) await new Promise(resolve => window.releaseCatalog = resolve);
             yield { type:'response', status:200 };
-            yield { type:'data',body:JSON.stringify([{pluginId:'one', image:'/icon.png'},{pluginId:'two',image:null},{pluginId:'three',image:'/unavailable.png'}]) };
+            const first = recovery ? { pluginId:'one', image:'/api/plugins/abcdef0123456789abcdef01/image',
+              version:String(window.revision) } : {pluginId:'one',image:'/icon.png'};
+            yield { type:'data',body:JSON.stringify([first,{pluginId:'two',image:null},{pluginId:'three',image:'/unavailable.png'}]) };
           })();
           if (method === 'reader.openSearchTab' && window.failSearch) return ok(false);
           if (['reader.openSearchTab','reader.closeTab','plugin.openSelf','plugin.openOther'].includes(method)) return ok(true);
@@ -87,7 +127,7 @@ const root = path.resolve(__dirname, '..');
       };
       window.addEventListener('DOMContentLoaded', () => window.events['plugin.boot']({
         app:{language:'he',version:location.search.includes('older')?'0.9.98.3':'0.9.99'},
-        permissions:['network.access'],connectivity:{isOfflineMode:false, isOnline:true}
+        permissions,connectivity:{isOfflineMode:false, isOnline:true}
       }));
     });
     const home = 'https://home.test/index.html';
@@ -142,7 +182,8 @@ const root = path.resolve(__dirname, '..');
       window.events['settings.changed']({key:'key-offline-mode',newValue:false});
     });
     await a.waitForFunction(()=>document.querySelectorAll('[data-icon-source=store]').length===2);
-    assert.equal(await a.locator('[data-plugin-key="id:two"] img').getAttribute('src'),'https://otzaria.org/logo.webp');
+    assert.match(await a.locator('[data-plugin-key="id:two"] img').getAttribute('src'), /^data:image\/png;base64,/);
+    assert.equal(await a.evaluate(() => window.calls.some(c => c.method === 'network.fetchFile' && c.args.url === 'https://otzaria.org/logo.webp')), true);
     assert.ok(images.includes('/icon.png') && images.includes('/logo.webp'));
     await a.click('#homeSettingsClose');
     await a.click('#show-hidden-plugins');
@@ -318,6 +359,73 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await a.locator('#open-new-home').isVisible(),false);
     await a.setViewportSize({width:340,height:430});
     assert.equal(await a.locator('#homeSettingsDialog').evaluate(n=>n.scrollWidth<=n.clientWidth),true);
+    await a.setViewportSize({width:1024,height:740});
+    await a.goto(home+'?no-icons&catalog-retry');
+    await waitForStore();
+    assert.equal(await count('network.fetchStream'), 2);
+
+    // Emulate Otzaria's scoped temporary-file server, without relying on CORS
+    // at the Store. Delay the successful replacement until the dialog is open.
+    await a.route('http://127.0.0.1:38381/f/book-home/**', route => {
+      const kind = new URL(route.request().url()).pathname.split('/').pop().split('-')[0];
+      const headers = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Private-Network':'true' };
+      const shape = kind === 'clear' ? '' : '<rect width="32" height="32" fill="' + kind + '"/>';
+      return route.fulfill({ headers, contentType:'image/svg+xml', body:kind === 'broken' ? 'damaged' :
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">' + shape + '</svg>' });
+    });
+    await a.goto('http://127.0.0.1:38380/index.html?no-icons&recovery');
+    const firstIcon = a.locator('#plugin-shortcuts [data-plugin-key="id:one"] .plugin-shortcut-icon');
+    const stableIcon = a.locator('#plugin-shortcuts [data-plugin-key="id:two"] img');
+    const preview = a.locator('#hiddenPluginsGrid .hidden-plugin-preview img');
+    await a.waitForFunction(() => window.revoked?.length >= 3);
+    assert.equal(await firstIcon.getAttribute('data-icon-source'), 'initial');
+    assert.equal(await firstIcon.textContent(), 'o');
+    await stableIcon.waitFor({state:'attached'});
+    await a.click('#show-hidden-plugins');
+    assert.equal(await preview.count(), 0);
+    await a.waitForFunction(() => !!window.releaseImage);
+    assert.equal(await count('network.fetchStream'), 1);
+    assert.equal(await firstIcon.locator('img').count(), 0);
+    await a.evaluate(() => window.releaseImage());
+    await preview.waitFor();
+    await a.waitForFunction(() => document.querySelectorAll('#plugin-shortcuts [data-icon-source=store]').length === 3);
+    const firstGood = await firstIcon.locator('img').getAttribute('src');
+    assert.match(firstGood, /^data:image\/png;base64,/);
+    assert.equal(await preview.getAttribute('src'), firstGood);
+    assert.equal(await a.evaluate(() => window.requests.filter(url=>url.includes('logo.webp')).length), 1);
+    const attempts = await a.evaluate(() => window.requests.filter(url=>url.includes('/image?')));
+    assert.deepEqual(attempts.map(url => new URL(url).searchParams.get('size')), ['card',null]);
+    assert.ok(attempts.every(url => new URL(url).searchParams.get('v') === '1'));
+    // A newer revision on the same URL returns transparent and corrupt data.
+    // Keep the old image in both places until a valid replacement is decoded.
+    await a.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 310000;
+      window.revision = 2;
+      window.events['plugin.page_opened']({});
+    });
+    await a.waitForFunction(() => window.revoked.length >= 7);
+    assert.equal(await firstIcon.locator('img').getAttribute('src'), firstGood);
+    assert.equal(await preview.getAttribute('src'), firstGood);
+    await a.waitForFunction(old => document.querySelector('#hiddenPluginsGrid .hidden-plugin-preview img')?.src !== old, firstGood);
+    assert.equal(await preview.getAttribute('src'), await firstIcon.locator('img').getAttribute('src'));
+    assert.equal(await a.evaluate(() => window.requests.filter(url=>url.includes('logo.webp')).length), 1);
+    // Revoking access while the SDK is returning a file cancels the update.
+    await a.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 310000;
+      window.revision = 3;
+      window.events['plugin.page_opened']({});
+    });
+    await a.waitForFunction(() => !!window.releaseImage);
+    await a.evaluate(() => {
+      window.events['plugin.permissions_changed']({permissions:['fs.user_files.read']});
+      window.releaseImage();
+    });
+    await a.waitForFunction(() => window.revoked.length >= 9);
+    assert.equal(await a.locator('#plugin-shortcuts img, #hiddenPluginsGrid img').count(), 0);
+    assert.equal(await a.evaluate(() => window.requests.length === window.revoked.length), true);
+    console.log('Store recovery passed: white, transparent, corrupt, retries, same URL revision, hidden previews and revocation.');
     assert.deepEqual(errors,[]);
     console.log('Home settings passed: two tabs, persistence, direct search, optional network, hidden Store images, offline fallback, failed saves, older host, automatic fallback, permission changes and recovery.');
   } finally { await browser.close(); }

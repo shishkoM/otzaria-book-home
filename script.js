@@ -8490,7 +8490,10 @@
   let connectivityGeneration = 0;
   let storeCatalog = null;
   let storeRequest = null;
-  let storeRetryAfter = 0;
+  let storeRetryTimer = null;
+  let storeSyncPending = false;
+  let storeCatalogTime = 0;
+  const storeThumbnails = new WeakMap();
 
   function storeAllowed() {
     return useStoreIcons() && grantedPermissions.has('network.access') &&
@@ -8525,6 +8528,9 @@
   }
 
   function stopStoreRequests() {
+    clearTimeout(storeRetryTimer);
+    storeRetryTimer = null;
+    storeSyncPending = false;
     storeRequest?.abort();
     storeRequest = null;
   }
@@ -8566,78 +8572,173 @@
     } catch { return null; }
   }
 
-  function loadStoreIcon(node, url, signal) {
-    if (!url || signal.aborted) return;
-    return new Promise(resolve => {
-      const image = document.createElement('img');
-      image.alt = '';
-      image.referrerPolicy = 'no-referrer';
-      const finish = () => {
-        clearTimeout(timeout);
-        signal.removeEventListener('abort', cancel);
-        image.onload = image.onerror = null;
-        resolve();
-      };
-      const cancel = () => { finish(); image.removeAttribute('src'); };
-      const timeout = setTimeout(cancel, 10000);
-      signal.addEventListener('abort', cancel, { once: true });
-      image.onerror = finish;
-      image.onload = () => {
-        if (!signal.aborted && node.isConnected && storeAllowed()) {
-          node.replaceChildren(image);
-          node.dataset.iconSource = 'store';
-          updateHiddenPluginPreview(node);
-        }
-        finish();
-      };
-      image.src = url;
-    });
+  // The Store serves smaller WebP previews for these endpoints. The path
+  // itself stays the same after an update, so key it by the public revision.
+  function storeImageUrl(record, fullSize) {
+    const source = storeIconUrl(record);
+    if (!source) return null;
+    const url = new URL(source);
+    if (/^\/api\/plugins\/[a-f0-9]{24}\/image$/i.test(url.pathname)) {
+      if (fullSize) url.searchParams.delete('size');
+      else url.searchParams.set('size', 'card');
+      const version = record.updatedAt || record.version;
+      if (version) url.searchParams.set('v', String(version));
+    }
+    return url.href;
   }
 
-  async function syncStoreIcons() {
+  function hasVisibleStorePixels(pixels) {
+    // Ignore transparent pixels, compression noise and near-white placeholders.
+    // A white glyph on a transparent background is still a valid icon.
+    let ink = 0, opaque = 0, clear = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const alpha = pixels[i + 3];
+      if (alpha < 16) { clear++; continue; }
+      if (alpha >= 192) opaque++;
+      if (Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) < 245 && ++ink >= 8) return true;
+    }
+    return opaque >= 8 && clear > pixels.length / 40;
+  }
+
+  // A plain cross-origin <img> can fire load for a blank placeholder and
+  // taints the canvas. Read the SDK's temporary, plugin-scoped image instead.
+  async function readStoreThumbnail(url, signal) {
+    let file, token, objectUrl, timeout;
+    const image = document.createElement('img');
+    const cancel = () => image.removeAttribute('src');
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      try {
+        file = unwrapHostResponse(await window.Otzaria.call('network.fetchFile', {
+          url, timeoutMs: 10000, maxBytes: 2 * 1024 * 1024
+        }));
+        if (!file?.url || !file.token) return null;
+        const local = new URL(file.url);
+        if (local.protocol !== 'http:' || local.hostname !== '127.0.0.1' || !local.port ||
+            local.username || local.password || !/^[a-zA-Z0-9_-]{1,128}$/.test(file.token) ||
+            local.pathname !== '/f/book-home/' + file.token) return null;
+        token = file.token;
+      } catch (error) {
+        // Older hosts can only validate Store responses that allow CORS.
+        if (!/not_supported|unknown_method|method_not_found/i.test(error?.code || error?.message)) throw error;
+      }
+      if (signal.aborted) return null;
+      if (token) {
+        const response = await fetch(file.url, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (signal.aborted || !blob.size || blob.size > 2 * 1024 * 1024) return null;
+        objectUrl = URL.createObjectURL(blob);
+      } else {
+        image.crossOrigin = 'anonymous';
+      }
+      image.referrerPolicy = 'no-referrer';
+      timeout = setTimeout(cancel, 10000);
+      image.src = objectUrl || url;
+      await image.decode();
+      if (signal.aborted || image.naturalWidth < 2 || image.naturalHeight < 2) return null;
+      const canvas = document.createElement('canvas');
+      const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight);
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      return hasVisibleStorePixels(pixels) ? canvas.toDataURL() : null;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (token && grantedPermissions.has('fs.user_files.read')) {
+        void window.Otzaria.call('fs.revokeFile', { token }).catch(() => {});
+      }
+    }
+  }
+
+  function scheduleStoreRetry(attempt) {
+    const delay = [1500, 6000, 30000][attempt];
+    if (!delay || !storeAllowed() || !runtimeBackgroundActive()) return;
+    storeRetryTimer = setTimeout(() => {
+      storeRetryTimer = null;
+      if (attempt > 0) storeCatalog = null;
+      void syncStoreIcons(attempt + 1);
+    }, delay);
+  }
+
+  async function syncStoreIcons(attempt = 0) {
     if (!storeAllowed()) {
       stopStoreRequests();
       storeCatalog = null;
-      storeRetryAfter = 0;
       for (const icon of pluginShortcuts.querySelectorAll('[data-icon-source="store"]')) {
         renderInstalledPluginToolIcon(icon, { toolTabIconName: icon.dataset.reportedIconName });
       }
       return;
     }
-    if (!hostConnectivityKnown || storeRequest || !runtimeBackgroundActive() || Date.now() < storeRetryAfter) return;
-    const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon:not([data-icon-source="store"])')];
+    if (!hostConnectivityKnown || !runtimeBackgroundActive() || storeRetryTimer) return;
+    if (storeRequest) { storeSyncPending = true; return; }
+    const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')];
     if (!pending.length) return;
     const request = new AbortController();
     const { signal } = request;
     storeRequest = request;
+    let failed = false;
     const timeout = setTimeout(() => {
       if (storeRequest === request) {
         stopStoreRequests();
-        storeRetryAfter = Date.now() + 30000;
+        scheduleStoreRetry(attempt);
       }
     }, 15000);
     try {
-      if (!storeCatalog) {
+      if (!storeCatalog || Date.now() - storeCatalogTime >= 5 * 60 * 1000) {
         const indexes = await fetchStoreCatalog(signal);
         if (signal.aborted) return;
         storeCatalog = indexes;
+        storeCatalogTime = Date.now();
       }
       clearTimeout(timeout);
+      const downloads = new Map();
       const worker = async () => {
         while (pending.length && !signal.aborted) {
           const node = pending.shift();
           if (!node.isConnected) continue;
           const button = node.closest('.plugin-shortcut');
           const record = findCatalogPlugin({ pluginId: button.dataset.pluginId, name: button.dataset.pluginName }, storeCatalog);
-          await loadStoreIcon(node, storeIconUrl(record), signal);
+          const url = storeImageUrl(record, attempt % 2 === 1);
+          if (!url) continue;
+          const revision = JSON.stringify([record?.image, record?.updatedAt, record?.version, button.dataset.pluginVersion]);
+          const previous = storeThumbnails.get(node);
+          if (node.dataset.iconSource === 'store' && node.firstElementChild?.naturalWidth &&
+              previous?.revision === revision && Date.now() - previous.time < 3600000) continue;
+          // An absent catalog entry should never replace a working custom icon with the logo.
+          if (!record && node.dataset.iconSource === 'store') continue;
+          if (!downloads.has(url)) downloads.set(url, readStoreThumbnail(url, signal).catch(() => null));
+          const src = await downloads.get(url);
+          if (signal.aborted || !node.isConnected || !storeAllowed()) continue;
+          if (!src) { failed = true; continue; }
+          const image = document.createElement('img');
+          image.alt = '';
+          image.src = src;
+          try { await image.decode(); } catch { failed = true; continue; }
+          if (signal.aborted || !node.isConnected || !storeAllowed()) continue;
+          storeThumbnails.set(node, { revision, time: Date.now() });
+          node.replaceChildren(image);
+          node.dataset.iconSource = 'store';
+          updateHiddenPluginPreview(node);
         }
       };
-      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+      // Otzaria allows at most three simultaneous temporary downloads per plugin.
+      await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
     } catch {
-      if (!signal.aborted) storeRetryAfter = Date.now() + 30000;
+      failed = true;
     } finally {
       clearTimeout(timeout);
-      if (storeRequest === request) storeRequest = null;
+      if (storeRequest === request) {
+        storeRequest = null;
+        const resync = storeSyncPending;
+        storeSyncPending = false;
+        if (failed) scheduleStoreRetry(attempt);
+        else if (resync) void syncStoreIcons();
+      }
     }
   }
 
@@ -8854,6 +8955,7 @@
     button.dataset.reportedToolTabIconName = String(installedPlugin?.toolTabIconName || '');
     button.dataset.pluginId = String(installedPlugin?.pluginId || '').trim();
     button.dataset.pluginName = pluginName;
+    button.dataset.pluginVersion = String(installedPlugin?.version || '');
     button.addEventListener('click', () => {
       void openInstalledPlugin(installedPlugin, button);
     });
@@ -8948,17 +9050,30 @@
       const existing = new Map([...pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap')]
         .map(wrapper => [wrapper.dataset.pluginKey, wrapper]));
       const live = new Set();
+      let storeChanged = false;
       const fragment = document.createDocumentFragment();
       for (const plugin of installed) {
         const key = installedPluginKey(plugin);
         live.add(key);
         const wrapper = existing.get(key);
         if (!wrapper) {
+          storeChanged = true;
           fragment.append(createPluginShortcut(plugin));
           continue;
         }
         const button = wrapper.querySelector('.plugin-shortcut');
         const icon = button.querySelector('.plugin-shortcut-icon');
+        const version = String(plugin.version || '');
+        const label = String(plugin.name || '').trim();
+        if (button.dataset.pluginVersion !== version || button.dataset.pluginName !== label) {
+          storeChanged = true;
+          button.dataset.pluginVersion = version;
+          button.dataset.pluginName = label;
+          button.querySelector('.plugin-shortcut-name').textContent = label;
+          button.title = 'פתח את ' + label;
+          button.setAttribute('aria-label', button.title);
+          if (icon.dataset.iconSource === 'initial') renderInstalledPluginToolIcon(icon, plugin);
+        }
         const name = String(plugin.toolTabIconName || '');
         if (icon.dataset.reportedIconName !== name) {
           button.dataset.reportedToolTabIconName = name;
@@ -8969,6 +9084,10 @@
       }
       for (const [key, wrapper] of existing) {
         if (!live.has(key)) wrapper.remove();
+      }
+      if (storeChanged) {
+        stopStoreRequests();
+        storeCatalog = null;
       }
       pluginShortcuts.append(fragment, showHiddenPluginsWrap);
       applyHiddenPluginVisibility();
@@ -11259,6 +11378,7 @@
     runtimePaused = false;
     pumpBookMetadataQueue();
     if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
+    else if (hostConnectivityKnown && storeAllowed()) void syncStoreIcons();
     if (toolIconsPending && runtimeBackgroundActive()) void syncPluginIconSources();
   }
 

@@ -86,3 +86,34 @@ test('Store images are limited to the Otzaria origin and network permission rema
   assert.ok(manifest.permissions.includes('network.access'));
   assert.deepEqual(manifest.network, {enabled:true, required:false, allowlist:['https://otzaria.org']});
 });
+
+test('Store previews use the public revision and can retry the full image', () => {
+  const ctx = vm.createContext({ URL, STORE_ORIGIN:'https://otzaria.org' });
+  vm.runInContext(source.slice(source.indexOf('  function storeIconUrl('), source.indexOf('  function hasVisibleStorePixels(')), ctx);
+  const image = '/api/plugins/abcdef0123456789abcdef01/image?key=test';
+  const record = { image, updatedAt:'2026-12-16T17:00:00Z', version:'1.2' };
+  const preview = new URL(ctx.storeImageUrl(record, false));
+  assert.equal(preview.searchParams.get('size'), 'card');
+  assert.equal(preview.searchParams.get('v'), record.updatedAt);
+  assert.equal(preview.searchParams.get('key'), 'test');
+  assert.equal(new URL(ctx.storeImageUrl(record, true)).searchParams.has('size'), false);
+  assert.equal(ctx.storeImageUrl({image:'//other.invalid' + image}), null);
+  assert.equal(ctx.storeImageUrl({image:'/other.png',version:'1.2'}), 'https://otzaria.org/other.png');
+});
+
+test('Store image validation rejects blank frames while preserving light and dark glyphs', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('  function hasVisibleStorePixels('), source.indexOf('  async function readStoreThumbnail(')), ctx);
+  const pixels = new Uint8ClampedArray(96 * 96 * 4);
+  assert.equal(ctx.hasVisibleStorePixels(pixels), false);
+  pixels.fill(255);
+  assert.equal(ctx.hasVisibleStorePixels(pixels), false);
+  pixels.fill(250);
+  pixels[0] = 0;
+  assert.equal(ctx.hasVisibleStorePixels(pixels), false);
+  pixels.fill(0);
+  pixels.fill(255, 512, 1024);
+  assert.equal(ctx.hasVisibleStorePixels(pixels), true);
+  for (let i = 512; i < 1024; i += 4) pixels.set([12, 52, 141, 255], i);
+  assert.equal(ctx.hasVisibleStorePixels(pixels), true);
+});
