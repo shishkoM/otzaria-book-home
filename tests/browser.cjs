@@ -124,10 +124,16 @@ async function main() {
         await new Promise(resolve => setTimeout(resolve, 0));
       });
     }
+    // The last DOM removal can still be pending in Chromium's rendering
+    // lifecycle after a zero-delay task. Flush a complete paint cycle before
+    // measuring detached roots. The acceptance threshold remains exactly zero.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() =>
+      requestAnimationFrame(() => resolve()))));
     await session.send('HeapProfiler.collectGarbage');
     await session.send('HeapProfiler.collectGarbage');
     const after = (await session.send('Performance.getMetrics')).metrics.find(x => x.name === 'JSHeapUsedSize').value;
     const retained = await page.evaluate(() => detachedRoots.filter(ref => ref.deref()).length);
+    if (retained) await takeSnapshot('i18n-retained.heapsnapshot');
     assert.equal(retained, 0, 'no removed translated subtree remains strongly reachable');
     report.retention = { cycles: 50, translatedRowsPerCycle: 100, weaklyTrackedRoots: 50, retainedAfterGc: retained, baselineJsHeapBytes: baseline, afterJsHeapBytes: after };
     await takeSnapshot('i18n-after-50-cycles.heapsnapshot');
