@@ -141,21 +141,27 @@ module.exports = async function verifyCards(browser, address) {
       window.identifications=0;
       const call=window.Otzaria.call;
       window.Otzaria.call=(method,payload)=>{
-        if (method==='library.resolveBooks') window.identifications++;
+        if (method==='library.resolveBooks') {
+          window.identifications++;
+          // Hold the acknowledgement until after the current DOM event.
+          // A synchronous double can finish during the microtask checkpoint
+          // before the same click bubbles to the document.
+          return new Promise(resolve=>setTimeout(()=>resolve(call(method,payload)),0));
+        }
         if (method==='reader.openBook') return Promise.resolve(false);
         return call(method,payload);
       };
       // At event bubbling time an immediate open has already marked the button busy.
       document.addEventListener('click',e=>{
         const b=e.target.closest('.card-shortcut');
-        if (b) window.activation.push([e.detail,b.disabled]);
+        if (b) window.activation.push([e.detail,b.disabled,window.identifications]);
       });
     });
     for (const key of ['Enter','Space']) {
       await keys.press('.card-shortcut',key);
       await keys.waitForSelector('.card-shortcut:enabled');
     }
-    assert.deepEqual(await keys.evaluate(()=>window.activation),[[0,true],[0,true]]);
+    assert.deepEqual(await keys.evaluate(()=>window.activation),[[0,true,1],[0,true,2]]);
     await keys.dblclick('.card-shortcut');
     await keys.waitForSelector('#groupDialog[open]');
     await keys.waitForTimeout(260);

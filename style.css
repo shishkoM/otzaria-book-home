@@ -2620,7 +2620,7 @@ button.content-search-book-count-row:disabled { cursor: default; }
   gap: .6rem;
 }
 .card-notice { margin-block-end: .75rem; font-size: .875rem; }
-.card-notice button, .collect-actions button {
+.card-notice button {
   color: var(--color-primary);
   background: transparent;
   border: 1px solid currentColor;
