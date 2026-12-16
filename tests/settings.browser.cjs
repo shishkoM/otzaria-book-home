@@ -272,7 +272,7 @@ const root = path.resolve(__dirname, '..');
 
     // First launch in a release preceding #7434, with no stored preferences.
     await a.evaluate(()=>localStorage.removeItem('sdk:home_page_preferences_v1'));
-    const imageCount = images.length;
+    const noIconRequests = images.length;
     await a.goto(home+'?no-icons');
     await a.waitForFunction(()=>window.calls.some(c=>c.method==='icons.resolve'));
     await a.click('#home-settings');
@@ -283,7 +283,7 @@ const root = path.resolve(__dirname, '..');
     await toggle('showAll',false);
     await a.waitForSelector('#show-hidden-plugins:visible');
     assert.equal(await count('network.fetchStream'),0);
-    assert.equal(images.length,imageCount);
+    assert.equal(images.length,noIconRequests);
     await toggle('autoStoreIcons',true);
     await waitForStore();
     assert.equal(await store.isChecked(),true);

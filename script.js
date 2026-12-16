@@ -3515,7 +3515,11 @@
       t('נותרו') + ' ' + remaining, t('דולגו') + ' ' + skipped];
     if (skipped) notice.push(t('ספרים חסרי זיהוי או מעל מגבלת הגודל לא נסרקו.'));
     if (capped || (remaining && found.size >= REGEX_MAX_RESULTS)) notice.push(t('הסריקה הגיעה למגבלת התוצאות.'));
+    // The local result set grew. Its previous page fingerprints belong to
+    // the shorter scan, not to a competing index revision.
     operation.pages.clear();
+    operation.fingerprints.clear();
+    operation.expectedTotal = null;
     operation.pageComplete = false;
     await presentLocalContentResults([...found.values()], operation.sequence, {
       truncated: !!(remaining || skipped || capped), notice: notice.join(' · ')
@@ -3660,7 +3664,7 @@
         await showRegexBatch(operation);
         return true;
       }
-      if (operation.scan?.books) searchUI('scan-more').classList.remove('hidden');
+      if (operation.scan?.books && operation.scan.cursor < operation.scan.books.length) searchUI('scan-more').classList.remove('hidden');
       const details = String(error?.message || error);
       const message = /time budget/.test(details) ? 'הביטוי חרג ממגבלת זמן החישוב'
         : /Worker.*(?:unavailable|could not)/.test(details) ? 'חיפוש Regex אינו זמין בתצוגה זו'
@@ -6765,7 +6769,7 @@
     const resumeEditor = cardEditor.open;
     if (resumeEditor) cardEditor.close();
     cardEmptyMessage.textContent =
-      `הכרטיס “${card.name}” נשאר ללא ספרים או מבואות. ` +
+      (window.HomeI18n?.language === 'en' ? `“${card.name}” has no books or entries. ` : `הכרטיס “${card.name}” נשאר ללא ספרים או מבואות. `) +
       t('אפשר להעביר את הכרטיס לסל המחזור או להמשיך בעריכה.');
 
     return new Promise((resolve) => {
