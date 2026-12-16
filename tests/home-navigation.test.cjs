@@ -43,6 +43,12 @@ test('initial plus is already a new home; later requests open a new instance eac
   assert.equal(calls.length,2);
   assert.ok(calls.every(c=>c.method==='plugin.openSelf'&&c.payload.newTab===true));
 });
+test('a native + that already created its tab never requests a second one, even after resume', async()=>{
+  const {ctx,calls}=fixture([]);
+  ctx.markHomeInstanceUsed();
+  assert.equal(await ctx.handleHomeNewTabRequest({source:'newTabButton',newTabCreated:true}),false);
+  assert.deepEqual(calls,[]);
+});
 test('close only the originating instance, not another home or the new reader',async()=>{
   const {ctx,calls}=fixture([{toolId:'book-home',isSelf:false},{toolId:'book-home',isSelf:true},{bookUid:'book'}]);
   assert.equal(await ctx.closeHomeAfterNavigation(),true);

@@ -2950,6 +2950,17 @@
     catch { /* Suspended or isolated WebViews read again on activation. */ }
   }
 
+  async function registerHomeNewTabPage() {
+    // Older hosts ignore newTab and still send the original page_opened event.
+    const options = { enabled: true };
+    if (homeSettingsReady && supportsNewHome) options.newTab = homeSettings.newHome;
+    try {
+      unwrapHostResponse(await window.Otzaria.call('plugin.setNewTabPage', options));
+    } catch (error) {
+      console.warn('[home-page] Could not register as the native new-tab page', error);
+    }
+  }
+
   async function saveHomeSetting(name, checked) {
     if (homeSettingsSaving || !homeSettingsReady || !Object.hasOwn(homeSettingsDefaults, name)) return;
     homeSettingsSaving = true;
@@ -2962,6 +2973,7 @@
       }));
       if (result === false) throw new Error('Home settings write rejected');
       applyHomeSettings(latest);
+      if (name === 'newHome') void registerHomeNewTabPage();
       notifyHomeTabs(HOME_SETTINGS_KEY);
     };
     try {
@@ -3035,7 +3047,8 @@
   function handleHomeNewTabRequest(data) {
     const initial = homeFirstOpenPending;
     markHomeInstanceUsed();
-    if (data?.source !== 'newTabButton' || initial) return Promise.resolve(false);
+    // A host that created the tab directly has already handled this click.
+    if (data?.source !== 'newTabButton' || data.newTabCreated === true || initial) return Promise.resolve(false);
     return requestNewHomeTab();
   }
 
@@ -9773,9 +9786,7 @@
       if (homeSettings.storeIcons && !hostConnectivityKnown && !storeConnectivityPending) void refreshStoreConnectivity();
       initializeInstalledPluginShortcutsOnce();
     });
-    void Promise.resolve().then(() => window.Otzaria.call('plugin.setNewTabPage', { enabled: true })).catch((error) => {
-      console.warn('[home-page] Could not register as the native new-tab page', error);
-    });
+    void settingsReady.then(registerHomeNewTabPage);
   });
 
   window.Otzaria.on('plugin.page_opened', (data) => {
