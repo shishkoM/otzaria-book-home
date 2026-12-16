@@ -189,7 +189,10 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await forced.evaluate(node => getComputedStyle(node).filter), 'grayscale(1)');
     assert.equal(await store.isChecked(), true);
     assert.equal(await store.isDisabled(), true);
-    await forced.click();
+    // Playwright's locator.click waits for an enabled control. Send a real
+    // mouse click at the disabled switch instead and verify it stays locked.
+    const box = await store.boundingBox();
+    await a.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     assert.equal(await store.isChecked(), true);
     await toggle('closeHome',false);
     assert.equal(await savedStore(),false);
