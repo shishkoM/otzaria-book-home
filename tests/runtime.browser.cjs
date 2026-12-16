@@ -122,11 +122,16 @@ const fs = require('node:fs');
           }
           if (method === 'plugin.listInstalled') return Promise.resolve({ success: true, data: installed });
           if (method === 'storage.get') {
+            if (args.key === 'home_page_cards_v1') return Promise.resolve({ success: true, data: window.primaryCards || null });
             if (args.key === 'home_page_plugin_icon_catalog_v1') return Promise.resolve({ success: true, data: catalog });
             if (args.key === 'home_page_plugin_icon_last_full_refresh_v1') return Promise.resolve({ success: true, data: Date.now() });
             if (args.key === 'home_page_preferences_v1') return Promise.resolve({ success: true, data: {showAll:false} });
             if (args.key === 'home_page_hidden_plugins_v1') return Promise.resolve({ success: true, data: JSON.parse(localStorage.getItem(args.key) || 'null') });
             return Promise.resolve({ success: true, data: null });
+          }
+          if (method === 'storage.set' && args.key === 'home_page_cards_v1') {
+            window.primaryCards = structuredClone(args.value);
+            return Promise.resolve({ success: true, data: true });
           }
           if (method === 'storage.set' && args.key === 'home_page_hidden_plugins_v1') {
             if (window.__failHiddenSave) return Promise.resolve({ success: false, error: { message: 'test failure' } });

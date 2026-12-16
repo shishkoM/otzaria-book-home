@@ -4215,7 +4215,7 @@
     return id !== null || Boolean(expected.bookId);
   }
 
-  async function resolveBookBatches(books, isCurrent) {
+  async function resolveBookBatches(books, isCurrent, parallel = false) {
     const unique = new Map();
     const entries = books.map(book => {
       const identity = bookResolutionIdentity(book);
@@ -4243,13 +4243,14 @@
         }
       }
     }
-    await Promise.all([resolveBatch(), resolveBatch()]);
+    if (parallel) await Promise.all([resolveBatch(), resolveBatch()]);
+    else await resolveBatch();
     return entries.map(entry => entry.value);
   }
 
-  async function resolveCardBooksCanonical(books, { isCurrent = () => true, review = false } = {}) {
+  async function resolveCardBooksCanonical(books, { isCurrent = () => true, review = false, parallel = false } = {}) {
     const input = Array.isArray(books) ? books : [];
-    const records = await resolveBookBatches(input, isCurrent);
+    const records = await resolveBookBatches(input, isCurrent, parallel);
     const pending = new Map();
     const missing = [];
     let cursor = 0;
@@ -7238,7 +7239,7 @@
       // are a per-job snapshot; explicit Repair is the only migration action.
       const generation = runtimeGeneration;
       const currentJob = () => generation === runtimeGeneration && runtimeBackgroundActive();
-      const books = await resolveCardBooksCanonical(cloneData(card.books), {isCurrent:currentJob});
+      const books = await resolveCardBooksCanonical(cloneData(card.books), {isCurrent:currentJob, parallel:true});
       if (!currentJob()) return;
       const resolvedAt = Date.now();
       window.HomeDiagnostics?.sample('card.resolve', resolvedAt - start);
@@ -10569,7 +10570,7 @@
   document.addEventListener('book-home-language-applied', renderContentScope);
 
   contentSearchPrevious.addEventListener('click', () => { void navigateContentSearchPage(-1); });
-  contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open) renderContentBookCounts(); });
+  contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open && contentBookCountsPanel.isConnected) renderContentBookCounts(); });
 
   contentSearchLoadMore.addEventListener('click', () => {
     void loadMoreContentSearchResults();

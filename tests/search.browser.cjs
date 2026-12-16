@@ -153,7 +153,7 @@ const server = http.createServer((req,res)=>{
     if(method==='reader.getSectionTextMap'){
      window.__calls.push({method,payload});
      const {bookId,bookUid,sectionIndex}=payload;
-     const renderedText=bookUid==='alt-uid'?['פרק קודם','הלכות שבת','פרק הבא'][sectionIndex-91]:
+     const renderedText=bookUid==='alt-uid'?['לפני הקודם','פרק קודם','הלכות שבת','פרק הבא','אחרי הבא'][sectionIndex-90]:
        ['לפני','יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.','אחרי'][sectionIndex];
      const reply={bookId,bookUid,sectionIndex,renderedText};
      if(window.delaySection)return new Promise(resolve=>window.replySection=()=>resolve(reply));
@@ -213,6 +213,15 @@ const server = http.createServer((req,res)=>{
   assert.equal(await page.textContent('#content-context-before'),'פרק קודם');
   assert.match(await page.textContent('#content-location-list'),/משנה שבת/);
   assert.doesNotMatch(await page.textContent('#content-location-list'),/משנה תורה/);
+  await page.click('#content-before-more');
+  await page.click('#content-after-more');
+  assert.equal(await page.textContent('#content-context-before'),'לפני הקודם\nפרק קודם');
+  assert.equal(await page.textContent('#content-context-after'),'פרק הבא\nאחרי הבא');
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.lastCopy=text;}}}));
+  await page.click('#content-copy-context');
+  assert.match(await page.evaluate(()=>window.lastCopy),/פרק ב[\s\S]*לפני הקודם\nפרק קודם\nהלכות שבת\nפרק הבא\nאחרי הבא/);
+  await page.click('#content-preview-copy');
+  assert.doesNotMatch(await page.evaluate(()=>window.lastCopy),/לפני הקודם/);
   await page.screenshot({path:path.join(artifacts,'search-context.png')});
   await page.click('#content-preview-add');
   await page.waitForSelector('#toolbarCardDialog[open]');
@@ -241,6 +250,21 @@ const server = http.createServer((req,res)=>{
   await page.keyboard.press('Escape');
   await page.waitForSelector('#content-preview',{state:'hidden'});
   assert.equal(await page.evaluate(()=>document.activeElement.id),'content-search');
+  await page.click('#content-collect');
+  await page.locator('.collect-source').first().check();
+  await page.locator('.search-preview-trigger').first().click();
+  await page.selectOption('#content-preview-source','1');
+  await page.click('#content-preview-collect');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.querySelector('#content-collect-add').textContent.includes('(2)'));
+  await page.click('#content-collect-add');
+  await page.click('#toolbarCardList button');
+  await page.waitForSelector('#groupDialog[open]');
+  assert.match(await page.textContent('#card-draft-status'),/1/);
+  await page.click('#cancelButton');
+  assert.deepEqual(await sources(),entries);
+  assert.equal(await page.locator('.collect-source:checked').count(),1);
+  await page.click('#content-collect');
   await page.press('#content-search','F4');
   await page.click('#content-location-list button');
   await page.waitForFunction(()=>window.__calls.some(x=>x.method==='reader.openBook'&&x.payload.bookUid==='alt-uid'&&x.payload.index===92));
