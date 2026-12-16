@@ -3927,9 +3927,7 @@
     }
     document.getElementById('home-store-hint').textContent = t(!network
       ? 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.'
-      : toolIconsUnavailable
-        ? 'סמלי החנות יוצגו אוטומטית כשיש חיבור לאינטרנט.'
-        : 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.');
+      : 'סמלים שמורים יוצגו גם ללא חיבור ויתעדכנו כשיש תמונה חדשה.');
   }
 
   function applyHomeSettings(value) {
@@ -8604,9 +8602,103 @@
   let storeCatalogTime = 0;
   const storeThumbnails = new WeakMap();
 
+  // Keep one small, verified PNG per plugin in Otzaria's private storage.
+  // The host may isolate WebView origins or discard its temporary file URLs.
+  const STORE_CACHE_PREFIX = 'home_page_store_thumbnail_v1:';
+  const storeCacheChecked = new WeakSet();
+
+  function storeCacheKey(node) {
+    return STORE_CACHE_PREFIX + node.closest('.plugin-shortcut-wrap').dataset.pluginKey;
+  }
+
+  function storeCacheAllowed() {
+    return useStoreIcons() && grantedPermissions.has('network.access');
+  }
+
+  function storeImageCurrent(previous, record, revision, now) {
+    if (!previous) return false;
+    // A missing catalog entry or a generic logo is not an image update.
+    if (!record || (!String(record.image || '').trim() && previous.custom)) return true;
+    const published = Date.parse(record.updatedAt);
+    if (previous.custom && published && published < previous.published) return true;
+    if (previous.revision !== revision) return false;
+    // Without a public revision a URL can change its contents silently.
+    // Recheck it once per launch, then use the normal hourly refresh.
+    if (previous.restored && record.image && !record.updatedAt && !record.version) return false;
+    return now >= previous.time && now - previous.time < 3600000;
+  }
+
+  function validStoreCacheEntry(entry) {
+    if (!entry || typeof entry.revision !== 'string' || entry.revision.length > 4096 ||
+        !Number.isSafeInteger(entry.time) || entry.time < 0 || typeof entry.custom !== 'boolean' ||
+        !Number.isFinite(entry.published) || typeof entry.src !== 'string' || entry.src.length > 65536 ||
+        !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(entry.src)) return false;
+    // Check the PNG header before decoding, including the dimensions in IHDR.
+    try {
+      const base64 = entry.src.slice('data:image/png;base64,'.length);
+      const bytes = Uint8Array.from(atob(base64.slice(0, 32)), char => char.charCodeAt(0));
+      const header = new DataView(bytes.buffer);
+      const width = header.getUint32(16), height = header.getUint32(20);
+      return header.getUint32(12) === 0x49484452 && width > 0 && height > 0 && Math.max(width, height) === 96;
+    } catch { return false; }
+  }
+
+  async function displayStoreThumbnail(node, entry, signal, restored = false) {
+    if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return false;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = entry.src;
+    try { await image.decode(); } catch { return false; }
+    if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return false;
+    if (restored) {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      if (!hasVisibleStorePixels(context.getImageData(0, 0, canvas.width, canvas.height).data)) return false;
+    }
+    storeThumbnails.set(node, { ...entry, restored });
+    if (node.firstElementChild?.getAttribute('src') !== entry.src) {
+      node.replaceChildren(image);
+      node.dataset.iconSource = 'store';
+      updateHiddenPluginPreview(node);
+    }
+    return true;
+  }
+
+  async function restoreStoreThumbnails(nodes, signal) {
+    const pending = nodes.filter(node => node.dataset.iconSource !== 'store' && !storeCacheChecked.has(node));
+    const worker = async () => {
+      while (pending.length && !signal.aborted) {
+        const node = pending.shift();
+        if (!node.isConnected) continue;
+        try {
+          const entry = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: storeCacheKey(node) }));
+          if (validStoreCacheEntry(entry)) await displayStoreThumbnail(node, entry, signal, true);
+          if (!signal.aborted) storeCacheChecked.add(node);
+        } catch { /* Cache misses, damaged data and read failures allow a fresh download. */ }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+  }
+
+  async function rememberStoreThumbnail(node, entry, signal) {
+    if (!validStoreCacheEntry(entry) || signal.aborted || !node.isConnected) return;
+    try {
+      const key = storeCacheKey(node);
+      // Another home tab may have refreshed this icon during our download.
+      const saved = unwrapHostResponse(await window.Otzaria.call('storage.get', { key }));
+      if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return;
+      if (validStoreCacheEntry(saved) && ((saved.custom && !entry.custom) ||
+          (saved.custom === entry.custom && (saved.published > entry.published ||
+            (saved.time > entry.time && saved.published === entry.published))))) return;
+      await window.Otzaria.call('storage.set', { key, value: entry });
+    } catch { /* The decoded icon remains usable even when storage is full. */ }
+  }
+
   function storeAllowed() {
-    return useStoreIcons() && grantedPermissions.has('network.access') &&
-      !hostOffline && navigator.onLine !== false;
+    return storeCacheAllowed() && !hostOffline && navigator.onLine !== false;
   }
 
   // A connected computer can still be in Otzaria's explicit offline mode.
@@ -8622,6 +8714,8 @@
     hostConnectivityKnown = false;
     stopStoreRequests();
     storeConnectivityPending = true;
+    // Start restoring icons while the connectivity request is in flight.
+    void syncStoreIcons();
     try {
       const info = unwrapHostResponse(await window.Otzaria.call('app.getConnectivity', {}));
       if (generation !== connectivityGeneration) return;
@@ -8692,6 +8786,9 @@
       else url.searchParams.set('size', 'card');
       const version = record.updatedAt || record.version;
       if (version) url.searchParams.set('v', String(version));
+      // The public catalog rounds updatedAt to a day. Two versions can
+      // therefore share that date and still require different thumbnails.
+      if (record.updatedAt && record.version) url.searchParams.set('version', String(record.version));
     }
     return url.href;
   }
@@ -8775,15 +8872,21 @@
   }
 
   async function syncStoreIcons(attempt = 0) {
-    if (!storeAllowed()) {
+    if (!storeCacheAllowed()) {
       stopStoreRequests();
       storeCatalog = null;
       for (const icon of pluginShortcuts.querySelectorAll('[data-icon-source="store"]')) {
+        storeCacheChecked.delete(icon);
         renderInstalledPluginToolIcon(icon, { toolTabIconName: icon.dataset.reportedIconName });
       }
       return;
     }
-    if (!hostConnectivityKnown || !runtimeBackgroundActive() || storeRetryTimer) return;
+    if (!runtimeBackgroundActive()) return;
+    if (!storeAllowed()) {
+      stopStoreRequests();
+      storeCatalog = null;
+    }
+    if (storeRetryTimer) return;
     if (storeRequest) { storeSyncPending = true; return; }
     const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')];
     if (!pending.length) return;
@@ -8791,13 +8894,17 @@
     const { signal } = request;
     storeRequest = request;
     let failed = false;
+    const online = hostConnectivityKnown && storeAllowed();
     const timeout = setTimeout(() => {
       if (storeRequest === request) {
         stopStoreRequests();
-        scheduleStoreRetry(attempt);
+        if (online) scheduleStoreRetry(attempt);
+        else if (hostConnectivityKnown && storeAllowed()) void syncStoreIcons();
       }
     }, 15000);
     try {
+      await restoreStoreThumbnails(pending, signal);
+      if (!online || signal.aborted || !storeAllowed()) return;
       if (!storeCatalog || Date.now() - storeCatalogTime >= 5 * 60 * 1000) {
         const indexes = await fetchStoreCatalog(signal);
         if (signal.aborted) return;
@@ -8815,24 +8922,16 @@
           const url = storeImageUrl(record, attempt % 2 === 1);
           if (!url) continue;
           const revision = JSON.stringify([record?.image, record?.updatedAt, record?.version, button.dataset.pluginVersion]);
-          const previous = storeThumbnails.get(node);
-          if (node.dataset.iconSource === 'store' && node.firstElementChild?.naturalWidth &&
-              previous?.revision === revision && Date.now() - previous.time < 3600000) continue;
-          // An absent catalog entry should never replace a working custom icon with the logo.
-          if (!record && node.dataset.iconSource === 'store') continue;
+          const previous = node.dataset.iconSource === 'store' && node.firstElementChild?.naturalWidth
+            ? storeThumbnails.get(node) : null;
+          const time = Date.now();
+          if (storeImageCurrent(previous, record, revision, time)) continue;
           if (!downloads.has(url)) downloads.set(url, readStoreThumbnail(url, signal).catch(() => null));
           const src = await downloads.get(url);
           if (signal.aborted || !node.isConnected || !storeAllowed()) continue;
-          if (!src) { failed = true; continue; }
-          const image = document.createElement('img');
-          image.alt = '';
-          image.src = src;
-          try { await image.decode(); } catch { failed = true; continue; }
-          if (signal.aborted || !node.isConnected || !storeAllowed()) continue;
-          storeThumbnails.set(node, { revision, time: Date.now() });
-          node.replaceChildren(image);
-          node.dataset.iconSource = 'store';
-          updateHiddenPluginPreview(node);
+          const entry = { src, revision, time, custom: !!String(record?.image || '').trim(), published: Date.parse(record?.updatedAt) || 0 };
+          if (!src || !await displayStoreThumbnail(node, entry, signal)) { failed = true; continue; }
+          await rememberStoreThumbnail(node, entry, signal);
         }
       };
       // Otzaria allows at most three simultaneous temporary downloads per plugin.
@@ -11527,7 +11626,7 @@
     if (!addCardMenu.classList.contains('hidden')) void refreshCardMenu();
     pumpBookMetadataQueue();
     if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
-    else if (hostConnectivityKnown && storeAllowed()) void syncStoreIcons();
+    else if (hostConnectivityKnown && storeCacheAllowed()) void syncStoreIcons();
     if (toolIconsPending && runtimeBackgroundActive()) void syncPluginIconSources();
   }
 

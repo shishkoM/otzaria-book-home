@@ -95,6 +95,8 @@ test('Store previews use the public revision and can retry the full image', () =
   const preview = new URL(ctx.storeImageUrl(record, false));
   assert.equal(preview.searchParams.get('size'), 'card');
   assert.equal(preview.searchParams.get('v'), record.updatedAt);
+  assert.equal(preview.searchParams.get('version'), record.version);
+  assert.notEqual(ctx.storeImageUrl({...record,version:'1.3'}, false), preview.href);
   assert.equal(preview.searchParams.get('key'), 'test');
   assert.equal(new URL(ctx.storeImageUrl(record, true)).searchParams.has('size'), false);
   assert.equal(ctx.storeImageUrl({image:'//other.invalid' + image}), null);
@@ -116,4 +118,37 @@ test('Store image validation rejects blank frames while preserving light and dar
   assert.equal(ctx.hasVisibleStorePixels(pixels), true);
   for (let i = 512; i < 1024; i += 4) pixels.set([12, 52, 141, 255], i);
   assert.equal(ctx.hasVisibleStorePixels(pixels), true);
+});
+
+test('saved Store thumbnails yield to new images but survive missing or older catalog entries', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('  function storeImageCurrent('), source.indexOf('  function validStoreCacheEntry(')),ctx);
+  const now = Date.parse('2026-12-17T10:00:00Z');
+  const previous = {restored:true,custom:true,revision:'r1',time:now-3000,published:Date.parse('2026-12-17')};
+  const record = {image:'/same.png',updatedAt:'2026-12-17',version:'1.0'};
+  assert.equal(ctx.storeImageCurrent(previous,record,'r1',now),true);
+  assert.equal(ctx.storeImageCurrent(previous,{...record,version:'1.1'},'r2',now),false);
+  assert.equal(ctx.storeImageCurrent(previous,{...record,updatedAt:'2026-12-16'},'older',now),true);
+  assert.equal(ctx.storeImageCurrent(previous,{image:null},'none',now),true);
+  assert.equal(ctx.storeImageCurrent(previous,null,'none',now),true);
+  assert.equal(ctx.storeImageCurrent(previous,{image:record.image},'r1',now),false);
+  assert.equal(ctx.storeImageCurrent({...previous,restored:false},{image:record.image},'r1',now),true);
+  assert.equal(ctx.storeImageCurrent(previous,record,'r1',now+3600000),false);
+});
+
+test('cached data must be a bounded PNG thumbnail, never an external or temporary URL', () => {
+  const ctx = vm.createContext({atob});
+  vm.runInContext(source.slice(source.indexOf('  function validStoreCacheEntry('),source.indexOf('  async function displayStoreThumbnail(')),ctx);
+  const good = {custom:true,revision:'r1',time:1,published:0};
+  // Test the IHDR gate separately from browser decoding and pixel validation.
+  const header=Buffer.from(png.split(',')[1],'base64');
+  header.writeUInt32BE(96,16);
+  header.writeUInt32BE(96,20);
+  const encode=()=>'data:image/png;base64,'+header.toString('base64');
+  assert.equal(ctx.validStoreCacheEntry({...good,src:encode()}),true);
+  header.writeUInt32BE(8192,20);
+  for (const src of [encode(),png,'https://otzaria.org/logo.webp','blob:removed','data:image/svg+xml,<svg/>',
+    'data:image/png;base64,iVBORw0KGgo'+'A'.repeat(65536)]) {
+    assert.equal(ctx.validStoreCacheEntry({...good,src}),false);
+  }
 });

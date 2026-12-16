@@ -26,11 +26,16 @@ const root = path.resolve(__dirname, '..');
     await context.addInitScript(() => {
       window.events = {};
       window.calls = [];
-      window.offlineMode = false;
+      window.offlineMode = location.search.includes('offline');
+      if (location.search.includes('cache-test')) {
+        const now = Date.now;
+        Date.now = () => now() + 640000;
+        window.holdCatalog = location.search.includes('hold');
+      }
       const recovery = location.search.includes('recovery');
       const permissions = recovery ? ['network.access', 'fs.user_files.read'] : ['network.access'];
       if (recovery) {
-        window.revision = 1;
+        window.revision = location.search.includes('newer') ? 3 : location.search.includes('cache-test') ? 2 : 1;
         window.requests = [];
         window.revoked = [];
         localStorage.setItem('sdk:home_page_preferences_v1',JSON.stringify({showAll:false}));
@@ -118,6 +123,7 @@ const root = path.resolve(__dirname, '..');
             yield { type:'response', status:200 };
             const first = recovery ? { pluginId:'one', image:'/api/plugins/abcdef0123456789abcdef01/image',
               version:String(window.revision) } : {pluginId:'one',image:'/icon.png'};
+            if (location.search.includes('missing')) first.image = null;
             yield { type:'data',body:JSON.stringify([first,{pluginId:'two',image:null},{pluginId:'three',image:'/unavailable.png'}]) };
           })();
           if (method === 'reader.openSearchTab' && window.failSearch) return ok(false);
@@ -193,7 +199,7 @@ const root = path.resolve(__dirname, '..');
       window.offlineMode=true;
       window.events['settings.changed']({key:'key-offline-mode',newValue:true});
     });
-    assert.equal(await a.locator('#plugin-shortcuts img').count(),0);
+    assert.equal(await a.locator('#plugin-shortcuts img').count(),2);
     await a.evaluate(()=>{
       window.offlineMode=false;
       window.events['settings.changed']({key:'key-offline-mode',newValue:false});
@@ -362,6 +368,7 @@ const root = path.resolve(__dirname, '..');
     await a.setViewportSize({width:1024,height:740});
     await a.goto(home+'?no-icons&catalog-retry');
     await waitForStore();
+    await a.waitForFunction(()=>window.calls.filter(c=>c.method==='network.fetchStream').length===2);
     assert.equal(await count('network.fetchStream'), 2);
 
     // Emulate Otzaria's scoped temporary-file server, without relying on CORS
@@ -426,6 +433,72 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await a.locator('#plugin-shortcuts img, #hiddenPluginsGrid img').count(), 0);
     assert.equal(await a.evaluate(() => window.requests.length === window.revoked.length), true);
     console.log('Store recovery passed: white, transparent, corrupt, retries, same URL revision, hidden previews and revocation.');
+    // A new WebView has no DOM, temporary URL or in-memory thumbnail from
+    // its predecessor. Only the SDK storage survives in this fixture.
+    const cacheHome = 'http://127.0.0.1:38380/index.html?no-icons&recovery&cache-test';
+    const firstKey = 'sdk:home_page_store_thumbnail_v1:id:one';
+    const savedIcon = () => a.evaluate(k => JSON.parse(localStorage.getItem(k)), firstKey);
+    const visibleIcon = () => firstIcon.locator('img').getAttribute('src');
+    const purple = (await savedIcon()).src;
+    assert.notEqual(purple, firstGood);
+    assert.match(purple, /^data:image\/png;base64,/);
+    assert.equal((await savedIcon()).revision.includes('"2"'), true);
+    await a.goto(cacheHome+'&offline');
+    await a.waitForFunction(()=>document.querySelectorAll('#plugin-shortcuts [data-icon-source=store]').length===3);
+    assert.equal(await visibleIcon(),purple);
+    assert.equal(await count('network.fetchStream'),0);
+    assert.equal(await count('network.fetchFile'),0);
+    await a.click('#show-hidden-plugins');
+    assert.equal(await preview.getAttribute('src'),purple);
+    await a.click('#hiddenPluginsCancelButton');
+    // The catalog check may be slow. The previous version is available now.
+    await a.goto(cacheHome+'&hold');
+    await a.waitForFunction(()=>!!window.releaseCatalog);
+    assert.equal(await visibleIcon(),purple);
+    await a.evaluate(()=>window.releaseCatalog());
+    // An unversioned URL is rechecked. Neither version 2 nor the shared
+    // logo should be downloaded again when the catalog is unchanged.
+    await a.waitForFunction(()=>window.requests.some(url=>url.endsWith('/unavailable.png')));
+    assert.equal(await a.evaluate(()=>window.requests.some(url=>url.includes('/image?') || url.endsWith('/logo.webp'))),false);
+    assert.equal(await visibleIcon(),purple);
+    await a.goto(cacheHome+'&newer');
+    await a.waitForFunction(()=>!!window.releaseImage);
+    assert.equal(await visibleIcon(),purple);
+    assert.equal((await savedIcon()).src,purple);
+    await a.evaluate(()=>window.releaseImage());
+    await a.waitForFunction(({key,old})=>JSON.parse(localStorage.getItem(key)).src !== old,{key:firstKey,old:purple});
+    const blue = (await savedIcon()).src;
+    assert.equal(await visibleIcon(),blue);
+    // A catalog outage, lack of an image and a damaged local thumbnail
+    // must not replace the last working image with a white square.
+    await a.goto(cacheHome+'&catalog-retry');
+    await a.waitForFunction(()=>window.catalogFailed);
+    assert.equal(await visibleIcon(),blue);
+    await a.goto(cacheHome+'&missing');
+    await a.waitForFunction(()=>window.requests.some(url=>url.endsWith('/unavailable.png')));
+    assert.equal(await visibleIcon(),blue);
+    assert.equal((await savedIcon()).src,blue);
+    await a.evaluate(key=>{
+      const value=JSON.parse(localStorage.getItem(key));
+      const empty=document.createElement('canvas');
+      empty.width=empty.height=96;
+      const ctx=empty.getContext('2d');
+      ctx.fillStyle='white';
+      ctx.fillRect(0,0,96,96);
+      localStorage.setItem(key, JSON.stringify({...value,src:empty.toDataURL()}));
+    },firstKey);
+    await a.goto(cacheHome+'&newer');
+    await a.waitForFunction(()=>!!window.releaseImage);
+    assert.equal(await firstIcon.getAttribute('data-icon-source'),'initial');
+    await a.evaluate(()=>window.releaseImage());
+    await a.waitForFunction(({key,src})=>JSON.parse(localStorage.getItem(key)).src===src,{key:firstKey,src:blue});
+    assert.equal(await visibleIcon(),blue);
+    // Turning off Store mode still takes precedence over a warm cache.
+    await a.goto(cacheHome.replace('no-icons&','')+'&offline');
+    await a.waitForSelector('[data-icon-source=otzaria]');
+    assert.equal(await a.locator('#plugin-shortcuts [data-icon-source=store]').count(),0);
+    assert.equal(await count('network.fetchFile'),0);
+    console.log('Store cache passed: restart, offline, hidden, slow/failed catalog, changed/unchanged versions, invalid PNG and native mode.');
     assert.deepEqual(errors,[]);
     console.log('Home settings passed: two tabs, persistence, direct search, optional network, hidden Store images, offline fallback, failed saves, older host, automatic fallback, permission changes and recovery.');
   } finally { await browser.close(); }
