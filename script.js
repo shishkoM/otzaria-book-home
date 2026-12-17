@@ -1,6 +1,139 @@
 (() => {
   'use strict';
 
+  const dismissHomeTooltip = installHomeTooltips();
+
+  // Native WebView title balloons can lose their screen-relative anchor.
+  // Keep the tooltip inside the plugin, using the anchor's viewport coordinates.
+  function installHomeTooltips() {
+    const tip = document.createElement('div');
+    tip.id = 'home-tooltip';
+    tip.setAttribute('role', 'tooltip');
+    tip.dataset.i18nSkip = 'true'; // The trigger attribute is already localized.
+    tip.hidden = true;
+    document.body.append(tip);
+
+    let anchor = null, timer = null, showing = false, topLayer = false;
+    const observer = new MutationObserver(() => {
+      if (anchor && !validAnchor()) dismiss();
+      else if (showing) place();
+    });
+
+    function target(node) {
+      return node instanceof Element ? node.closest('[data-tooltip]') : null;
+    }
+
+    function validAnchor() {
+      if (!anchor?.isConnected || !anchor.dataset.tooltip?.trim() ||
+          document.visibilityState === 'hidden' || !runtimeBackgroundActive()) return false;
+      const dialogs = [...document.querySelectorAll('dialog[open]')];
+      if (dialogs.length && !anchor.closest('dialog[open]')) return false;
+      const rect = anchor.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+        rect.left < window.innerWidth && rect.top < window.innerHeight &&
+        getComputedStyle(anchor).visibility === 'visible';
+    }
+
+    function dismiss() {
+      if (!anchor && !showing && timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      observer.disconnect();
+      if (anchor && showing) {
+        const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/)
+          .filter(id => id && id !== tip.id);
+        if (ids.length) anchor.setAttribute('aria-describedby', ids.join(' '));
+        else anchor.removeAttribute('aria-describedby');
+      }
+      if (topLayer) tip.hidePopover();
+      topLayer = false;
+      tip.removeAttribute('popover');
+      tip.hidden = true;
+      anchor = null;
+      showing = false;
+      // A removed dialog can own the previous tooltip. Do not retain it.
+      if (tip.parentElement !== document.body) document.body.append(tip);
+    }
+
+    function place() {
+      if (!validAnchor()) { dismiss(); return; }
+      const message = anchor.dataset.tooltip.trim();
+      if (tip.textContent !== message) tip.textContent = message;
+      const rect = anchor.getBoundingClientRect();
+      const dialog = anchor.closest('dialog[open]');
+      // In older engines without the Popover API, stay inside the modal's
+      // visible bounds. A normal fixed element cannot escape its top layer.
+      const bounds = !topLayer && dialog ? dialog.getBoundingClientRect() :
+        {left:0, top:0, right:window.innerWidth, bottom:window.innerHeight};
+      const left = Math.max(0, bounds.left) + 8;
+      const right = Math.min(window.innerWidth, bounds.right) - 8;
+      const top = Math.max(0, bounds.top) + 8;
+      const bottom = Math.min(window.innerHeight, bounds.bottom) - 8;
+      tip.style.maxWidth = Math.max(1, Math.min(420, right - left)) + 'px';
+      tip.style.maxHeight = Math.max(1, bottom - top) + 'px';
+      const width = tip.offsetWidth, height = tip.offsetHeight;
+      const x = Math.max(left, Math.min(rect.left + (rect.width - width) / 2, right - width));
+      const gap = 8;
+      const below = rect.bottom + gap;
+      const above = rect.top - gap - height;
+      const preferred = below + height <= bottom || rect.top - top < bottom - rect.bottom ? below : above;
+      const y = Math.max(top, Math.min(preferred, bottom - height));
+      tip.style.left = Math.round(x) + 'px';
+      tip.style.top = Math.round(y) + 'px';
+    }
+
+    function show() {
+      timer = null;
+      if (!validAnchor()) { dismiss(); return; }
+      const parent = anchor.closest('dialog[open]') || document.body;
+      parent.append(tip);
+      tip.hidden = false;
+      if (typeof tip.showPopover === 'function') {
+        tip.setAttribute('popover', 'manual');
+        try { tip.showPopover(); topLayer = true; }
+        catch { tip.removeAttribute('popover'); }
+      }
+      showing = true;
+      const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      if (!ids.includes(tip.id)) anchor.setAttribute('aria-describedby', [...ids, tip.id].join(' '));
+      place();
+    }
+
+    function schedule(node) {
+      if (node === anchor) return;
+      dismiss();
+      if (!node?.dataset.tooltip?.trim()) return;
+      anchor = node;
+      if (!validAnchor()) { dismiss(); return; }
+      // Observe only while a tooltip is pending or visible. This also clears
+      // it if a shortcut is rebuilt, a dialog closes, or a preference changes.
+      observer.observe(document.body, { childList:true, subtree:true, attributes:true,
+        attributeFilter:['data-tooltip','open','hidden','class','dir'] });
+      timer = setTimeout(show, 500);
+    }
+
+    document.addEventListener('pointerover', event => {
+      if (event.pointerType !== 'touch') schedule(target(event.target));
+    });
+    document.addEventListener('pointerout', event => {
+      if (event.pointerType !== 'touch' && target(event.target) === anchor &&
+          target(event.relatedTarget) !== anchor) dismiss();
+    });
+    document.addEventListener('focusin', event => {
+      if (event.target instanceof Element && event.target.matches(':focus-visible')) schedule(target(event.target));
+    });
+    document.addEventListener('focusout', event => { if (target(event.target) === anchor) dismiss(); });
+    // Do not consume Escape or any navigation key.
+    document.addEventListener('keydown', dismiss, true);
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('scroll', dismiss, true);
+    document.addEventListener('visibilitychange', dismiss);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('pagehide', dismiss);
+    window.addEventListener('resize', dismiss);
+    return dismiss;
+  }
+
   const MIN_QUERY_LENGTH = 2;
   const SEARCH_LIMIT = 10;
   const SEARCH_DELAY_MS = 105;
@@ -1199,8 +1332,8 @@
     contentScopeLabel.textContent = selectedCard ? selectedCard.name + ' · ' + suffix : suffix;
     const descriptions = chips.map(chip => t(chip.label));
     if (contentSettingElements.facets.value.trim()) descriptions.push(contentSettingElements.facets.value.trim());
-    contentSettingsButton.title = [t('הגדרות חיפוש'), ...descriptions].join(' · ');
-    contentSettingsButton.setAttribute('aria-label', contentSettingsButton.title);
+    contentSettingsButton.dataset.tooltip = [t('הגדרות חיפוש'), ...descriptions].join(' · ');
+    contentSettingsButton.setAttribute('aria-label', contentSettingsButton.dataset.tooltip);
     contentSettingsButton.classList.toggle('has-scope', descriptions.length > 0);
     contentScopeBase.checked = contentScope.baseBooksOnly;
     // No selected eras means all eras. When one or more era chips exist, keep
@@ -1544,7 +1677,7 @@
       choose.className = 'content-history-query';
       choose.dataset.i18nSkip = '';
       choose.textContent = t(item.scopeOnly ? 'היקף' : 'חיפוש') + ' · ' + item.name;
-      choose.title = item.query || item.name;
+      choose.dataset.tooltip = item.query || item.name;
       choose.addEventListener('click', () => applySearchPreset(item));
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -1991,7 +2124,7 @@
     if (pages > 1) {
       searchUI('jump').max = String(pages);
       searchUI('jump').value = String(1 + Math.floor(op.pageOffset / op.pageSize));
-      searchUI('jump').title = t('מספר עמוד') + ' (1–' + pages + ')';
+      searchUI('jump').dataset.tooltip = t('מספר עמוד') + ' (1–' + pages + ')';
     }
   }
 
@@ -2749,7 +2882,7 @@
         const mergedBadge = document.createElement('span');
         mergedBadge.className = 'content-result-merged-count';
         mergedBadge.textContent = `${mergedCount.toLocaleString(uiLocale())} מקומות`;
-        mergedBadge.title = 'מספר ההתאמות שאוחדו לתוצאה זו';
+        mergedBadge.dataset.tooltip = 'מספר ההתאמות שאוחדו לתוצאה זו';
         meta.append(mergedBadge);
       }
       snippet.className = 'content-result-snippet';
@@ -2768,7 +2901,7 @@
       preview.dataset.comboboxAction = '';
       preview.setAttribute('aria-haspopup', 'dialog');
       preview.setAttribute('aria-label', t('תצוגה מקדימה ומקורות') + ' · ' + resultSource(result));
-      preview.title = t('תצוגה מקדימה ומקורות') + ' (F4)';
+      preview.dataset.tooltip = t('תצוגה מקדימה ומקורות') + ' (F4)';
       const position = contentSearchResults.childElementCount + fragment.childElementCount;
       const show = () => previewSearchResult(position);
       preview.addEventListener('click', show);
@@ -3925,10 +4058,10 @@
     reason.hidden = !toolIconsUnavailable;
     if (toolIconsUnavailable) {
       reason.textContent = t('סמלי התוספים הרגילים אינם זמינים');
-      storeRow.title = reason.textContent;
+      storeRow.dataset.tooltip = reason.textContent;
     } else {
       reason.textContent = '';
-      storeRow.removeAttribute('title');
+      storeRow.removeAttribute('data-tooltip');
     }
     document.getElementById('home-store-hint').textContent = t(!network
       ? 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.'
@@ -4845,7 +4978,7 @@
     wrapper.className = 'card-shortcut-wrap';
     button.type = 'button';
     button.className = 'card-shortcut';
-    button.title = `${card.name} · לחיצה כפולה לעריכה`;
+    button.dataset.tooltip = `${card.name} · לחיצה כפולה לעריכה`;
     button.setAttribute('aria-label', `פתח את הכרטיס ${card.name}`);
     name.className = 'card-shortcut-name';
     name.setAttribute('data-i18n-skip', 'true');
@@ -4854,7 +4987,7 @@
     more.type = 'button';
     more.className = 'card-more';
     more.textContent = '⋮';
-    more.title = 'פעולות';
+    more.dataset.tooltip = 'פעולות';
     more.setAttribute('aria-label', `פעולות עבור ${card.name}`);
     more.setAttribute('aria-haspopup', 'menu');
     more.setAttribute('aria-expanded', 'false');
@@ -4908,7 +5041,7 @@
     visibleCards.forEach((card) => fragment.append(createCardShortcut(card, counts)));
     cardShortcuts.insertBefore(fragment, addCardWrap);
     addCardButton.disabled = cardsFutureStorageBlocked;
-    addCardButton.title = cardsFutureStorageBlocked
+    addCardButton.dataset.tooltip = cardsFutureStorageBlocked
       ? 'הוספת כרטיסים חסומה עד לעדכון התוסף, כדי לא לפגוע בנתונים מגרסה חדשה יותר.'
       : 'הוסף כרטיס';
     if (!cardsStatus.textContent || cardsStatus.textContent === 'עדיין אין כרטיסים.' ||
@@ -5043,7 +5176,7 @@
     button.type = 'button';
     button.textContent = label;
     button.className = className;
-    if (title) button.title = title;
+    if (title) button.dataset.tooltip = title;
     button.setAttribute('role', 'menuitem');
     button.addEventListener('click', () => {
       closeCardActionsMenus();
@@ -5990,12 +6123,12 @@
     tocButton.type = 'button';
     tocButton.className = 'position-toc-button secondary';
     tocButton.textContent = '☰';
-    tocButton.title = 'בחר מיקום מתוכן העניינים';
+    tocButton.dataset.tooltip = 'בחר מיקום מתוכן העניינים';
     tocButton.setAttribute('aria-label', 'בחר מיקום מתוכן העניינים');
     remove.type = 'button';
     remove.className = 'remove-position icon-button';
     remove.textContent = '×';
-    remove.title = 'מחק מבואה זו';
+    remove.dataset.tooltip = 'מחק מבואה זו';
     remove.setAttribute('aria-label', 'מחק מבואה זו');
     tocSelect.className = 'position-toc-select hidden';
     tocSelect.setAttribute('aria-label', `תוכן עניינים עבור ${book.title}`);
@@ -6060,7 +6193,7 @@
     linkLine.className = 'book-direct-link';
     linkLine.dataset.i18nSkip = '';
     linkLine.textContent = editorBookUrl(book);
-    linkLine.title = linkLine.textContent;
+    linkLine.dataset.tooltip = linkLine.textContent;
     positionsLine.className = 'book-position-summary';
     urlElement.replaceChildren(linkLine, positionsLine);
     const entry = { element: card, positions: new Map() };
@@ -9246,7 +9379,7 @@
     button.type = 'button';
     button.className = 'plugin-shortcut plugin-shortcut--launchable';
     button.setAttribute('aria-label', `פתח את ${pluginName}`);
-    button.title = `פתח את ${pluginName}`;
+    button.dataset.tooltip = `פתח את ${pluginName}`;
     button.dataset.toolTabIconName = hostIconName;
     button.dataset.reportedToolTabIconName = String(installedPlugin?.toolTabIconName || '');
     button.dataset.pluginId = String(installedPlugin?.pluginId || '').trim();
@@ -9267,7 +9400,7 @@
     more.type = 'button';
     more.className = 'card-more plugin-more';
     more.textContent = '⋮';
-    more.title = 'פעולות';
+    more.dataset.tooltip = 'פעולות';
     more.setAttribute('aria-label', `פעולות עבור ${pluginName}`);
     more.setAttribute('aria-haspopup', 'menu');
     more.setAttribute('aria-expanded', 'false');
@@ -9322,7 +9455,7 @@
     studyLinksInstalled = Boolean(studyLinksPluginInfo && studyLinksPluginInfo?.enabled !== false);
     importStudyLinksButton.classList.toggle('hidden', !studyLinksInstalled);
     importStudyLinksButton.disabled = !studyLinksInstalled;
-    importStudyLinksButton.title = studyLinksInstalled && !studyLinksSupportsCardBridge()
+    importStudyLinksButton.dataset.tooltip = studyLinksInstalled && !studyLinksSupportsCardBridge()
       ? `גרסת שערי תורה נדרשת: ${MIN_STUDY_LINKS_BRIDGE_VERSION}`
       : '';
     return allInstalledPlugins.filter((plugin) => {
@@ -9366,8 +9499,8 @@
           button.dataset.pluginVersion = version;
           button.dataset.pluginName = label;
           button.querySelector('.plugin-shortcut-name').textContent = label;
-          button.title = 'פתח את ' + label;
-          button.setAttribute('aria-label', button.title);
+          button.dataset.tooltip = 'פתח את ' + label;
+          button.setAttribute('aria-label', button.dataset.tooltip);
           if (icon.dataset.iconSource === 'initial') renderInstalledPluginToolIcon(icon, plugin);
         }
         const name = String(plugin.toolTabIconName || '');
@@ -9511,7 +9644,7 @@
       const location = document.createElement('span');
       button.type = 'button';
       button.className = 'closed-history-item';
-      button.title = `פתח את ${book.title} ב${closedHistoryLocation(book)}`;
+      button.dataset.tooltip = `פתח את ${book.title} ב${closedHistoryLocation(book)}`;
       title.className = 'closed-history-item-title';
       title.textContent = book.title;
       type.className = 'closed-history-item-type';
@@ -10483,7 +10616,7 @@
     const detail = bookResultDetails(book);
     if (title.textContent !== text) title.textContent = text;
     if (item.finderDetail !== detail) {
-      details.textContent = details.title = detail;
+      details.textContent = details.dataset.tooltip = detail;
       item.finderDetail = detail;
     }
   }
@@ -11057,7 +11190,7 @@
     contentSettingsPanel.classList.add('hidden');
     contentSettingsButton.setAttribute('aria-expanded', 'false');
     contentSearchStatus.textContent = scopedCard()?.books?.length
-      ? contentSettingsButton.title
+      ? contentSettingsButton.dataset.tooltip
       : t('הכרטיס שנבחר אינו זמין לחיפוש. בחר כרטיס אחר או נקה את הסינון.');
     contentSearchInput.focus();
   }
@@ -11760,6 +11893,7 @@
   }
 
   function stopRuntimeBackgroundWork() {
+    dismissHomeTooltip();
     runtimePaused = true;
     runtimeGeneration += 1;
     searchSequence += 1;

@@ -378,7 +378,7 @@
   });
 
   let lang = 'he';
-  const attrs = ['title', 'aria-label', 'placeholder'];
+  const attrs = ['title', 'data-tooltip', 'aria-label', 'placeholder'];
   const sacredSelectors = [
     '[data-i18n-skip]', '.book-title', '.card-shortcut-name',
     '.plugin-shortcut-name', '.closed-history-item-title',

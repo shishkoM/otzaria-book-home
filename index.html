@@ -18,11 +18,11 @@
     <div class="app-shell">
       <header class="topbar">
         <h1>דף הבית</h1>
-        <button id="open-new-home" class="new-home-button hidden" type="button" title="פתח דף בית נוסף" aria-label="פתח דף בית נוסף">
+        <button id="open-new-home" class="new-home-button hidden" type="button" data-tooltip="פתח דף בית נוסף" aria-label="פתח דף בית נוסף">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
           <span>דף בית חדש</span>
         </button>
-        <button id="home-settings" class="home-settings-trigger" type="button" title="הגדרות דף הבית" aria-label="הגדרות דף הבית" aria-haspopup="dialog" aria-controls="homeSettingsDialog">
+        <button id="home-settings" class="home-settings-trigger" type="button" data-tooltip="הגדרות דף הבית" aria-label="הגדרות דף הבית" aria-haspopup="dialog" aria-controls="homeSettingsDialog">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="m9.5 4 .5-2h4l.5 2 2.6 1.5 2-.6 2 3.5-1.5 1.5v4.2l1.5 1.5-2 3.5-2-.6-2.6 1.5-.5 2h-4l-.5-2-2.6-1.5-2 .6-2-3.5 1.5-1.5V9.9L2.9 8.4l2-3.5 2 .6Z"></path>
             <circle cx="12" cy="12" r="3.6"></circle>
@@ -37,7 +37,7 @@
               <h2 id="closed-history-title">ספרים שנסגרו</h2>
               <p>פתיחה מחדש במקום האחרון</p>
             </div>
-            <button id="refresh-closed-history" class="history-refresh-button" type="button" aria-label="רענון הספרים שנסגרו" title="רענון">
+            <button id="refresh-closed-history" class="history-refresh-button" type="button" aria-label="רענון הספרים שנסגרו" data-tooltip="רענון">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.35 5.65"></path><path d="M20 5v6h-6"></path></svg>
             </button>
           </header>
@@ -97,7 +97,7 @@
                 <button id="content-search-settings-button" class="search-settings-button" type="button" aria-label="הגדרות חיפוש" aria-haspopup="true" aria-expanded="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10"></path><path d="M18 7h2"></path><circle cx="16" cy="7" r="2"></circle><path d="M4 17h2"></path><path d="M10 17h10"></path><circle cx="8" cy="17" r="2"></circle></svg>
                 </button>
-                <button id="content-search-native-button" class="content-native-search-button" type="button" title="פתח את החיפוש המובנה של אוצריא" aria-label="פתח את החיפוש המובנה של אוצריא">חיפוש באוצריא</button>
+                <button id="content-search-native-button" class="content-native-search-button" type="button" data-tooltip="פתח את החיפוש המובנה של אוצריא" aria-label="פתח את החיפוש המובנה של אוצריא">חיפוש באוצריא</button>
               </div>
 
               <div id="content-search-history" class="content-search-history hidden" role="menu" aria-label="היסטוריית חיפושים"></div>
@@ -270,7 +270,7 @@
           <div id="plugins-status" class="plugins-status" role="status" aria-live="polite">טוען תוספים…</div>
           <div id="plugin-shortcuts" class="plugin-shortcuts" aria-label="תוספים מותקנים">
             <div id="show-hidden-plugins-wrap" class="plugin-add-wrap hidden">
-              <button id="show-hidden-plugins" class="plugin-add-button" type="button" aria-label="הצגת תוספים מוסתרים" title="הצגת תוספים מוסתרים" aria-haspopup="dialog" aria-controls="hiddenPluginsDialog" aria-expanded="false">
+              <button id="show-hidden-plugins" class="plugin-add-button" type="button" aria-label="הצגת תוספים מוסתרים" data-tooltip="הצגת תוספים מוסתרים" aria-haspopup="dialog" aria-controls="hiddenPluginsDialog" aria-expanded="false">
                 <svg class="shortcut-plus" viewBox="0 0 40 40" aria-hidden="true" stroke="currentColor" stroke-linecap="round">
                   <rect x="4" y="7.5" width="32" height="25" rx="4.5" fill="none" stroke-width="2.25"></rect>
                   <path d="M13.5 20h13M20 13.5v13" fill="none" stroke-width="2.5"></path>
@@ -295,7 +295,7 @@
           </div>
           <div id="card-shortcuts" class="card-shortcuts" aria-label="כרטיסים שמורים">
             <div id="add-card-wrap" class="add-card-wrap">
-              <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" title="הוסף כרטיס" aria-haspopup="menu" aria-controls="add-card-menu" aria-expanded="false">
+              <button id="add-card" class="add-card-button" type="button" aria-label="הוסף כרטיס" data-tooltip="הוסף כרטיס" aria-haspopup="menu" aria-controls="add-card-menu" aria-expanded="false">
                 <svg class="shortcut-plus" viewBox="0 0 40 40" aria-hidden="true">
                   <use href="#card-outline"></use>
                   <path d="M13.5 22.5h13M20 16v13" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"></path>
@@ -524,7 +524,7 @@
 
       <template id="bookCardTemplate">
         <article class="book-card" draggable="true">
-          <button class="drag-handle icon-button" type="button" tabindex="-1" aria-label="גרור לשינוי הסדר" title="גרור לשינוי הסדר">⋮⋮</button>
+          <button class="drag-handle icon-button" type="button" tabindex="-1" aria-label="גרור לשינוי הסדר" data-tooltip="גרור לשינוי הסדר">⋮⋮</button>
           <div class="book-info">
             <div class="book-title"></div>
             <div class="book-details"></div>
@@ -533,8 +533,8 @@
 
           <div class="book-controls">
             <div class="book-order-actions" aria-label="שינוי סדר הספר">
-              <button class="move-book-up icon-button" type="button" aria-label="העבר את הספר למעלה" title="העבר למעלה">↑</button>
-              <button class="move-book-down icon-button" type="button" aria-label="העבר את הספר למטה" title="העבר למטה">↓</button>
+              <button class="move-book-up icon-button" type="button" aria-label="העבר את הספר למעלה" data-tooltip="העבר למעלה">↑</button>
+              <button class="move-book-down icon-button" type="button" aria-label="העבר את הספר למטה" data-tooltip="העבר למטה">↓</button>
             </div>
             <label class="position-mode-control">
               <span>אופן פתיחה</span>
@@ -549,10 +549,10 @@
             </div>
             <button class="duplicate-book-position icon-button" type="button"
               aria-label="הוסף מיקום נוסף לאותו ספר"
-              title="הוסף מיקום נוסף לאותו ספר">+</button>
+              data-tooltip="הוסף מיקום נוסף לאותו ספר">+</button>
             <button class="remove-book icon-button" type="button"
               aria-label="מחק את כל המבואות של הספר"
-              title="מחק את כל המבואות של הספר">×</button>
+              data-tooltip="מחק את כל המבואות של הספר">×</button>
           </div>
         </article>
       </template>

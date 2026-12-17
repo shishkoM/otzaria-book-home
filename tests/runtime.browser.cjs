@@ -302,7 +302,7 @@ const fs = require('node:fs');
       const control = icons.locator('#' + id);
       assert.equal((await control.textContent()).trim(), '', 'icon only, no caption');
       assert.equal(await control.getAttribute('aria-label'), label);
-      assert.equal(await control.getAttribute('title'), label);
+      assert.equal(await control.getAttribute('data-tooltip'), label);
       assert.equal(await control.locator('.shortcut-plus[aria-hidden="true"]').count(), 1);
     }
     const cardFrames = await icons.locator('#card-shortcuts use').evaluateAll(
@@ -401,7 +401,7 @@ const fs = require('node:fs');
       for (const selector of ['#add-card', '#show-hidden-plugins']) {
         const control = icons.locator(selector);
         assert.equal((await control.textContent()).trim(), '');
-        assert.equal(await control.getAttribute('title'), await control.getAttribute('aria-label'));
+        assert.equal(await control.getAttribute('data-tooltip'), await control.getAttribute('aria-label'));
       }
       await icons.locator('#add-card').press('Enter');
       const menu = await icons.locator('#add-card-menu').boundingBox();

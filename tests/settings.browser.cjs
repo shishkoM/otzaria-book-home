@@ -147,6 +147,93 @@ const root = path.resolve(__dirname, '..');
       await a.waitForFunction(({name,value}) => JSON.parse(localStorage.getItem('sdk:home_page_preferences_v1')||'{}')[name] === value, {name,value});
     };
     await a.waitForSelector('#open-new-home');
+    // These tooltips are drawn inside the WebView, never via native title UI.
+    await a.bringToFront();
+    const tooltip = a.locator('#home-tooltip');
+    async function hoverTip(control, message) {
+      await control.hover();
+      await tooltip.waitFor({state:'visible'});
+      assert.equal(await tooltip.textContent(),message);
+      const [trigger, popup] = await Promise.all([control.boundingBox(), tooltip.boundingBox()]);
+      const size = a.viewportSize();
+      assert.ok(trigger && popup);
+      assert.ok(popup.x >= 0 && popup.y >= 0 && popup.x + popup.width <= size.width + 1 &&
+        popup.y + popup.height <= size.height + 1, 'tooltip stays inside the viewport');
+      assert.ok(popup.x < trigger.x + trigger.width && popup.x + popup.width > trigger.x,
+        'tooltip is horizontally anchored to its trigger');
+      assert.ok(Math.abs(popup.y - (trigger.y + trigger.height)) <= 9 ||
+        Math.abs(trigger.y - (popup.y + popup.height)) <= 9, 'tooltip is directly above or below');
+      assert.equal(await control.getAttribute('title'),null);
+      assert.ok((await control.getAttribute('aria-describedby')).includes('home-tooltip'));
+      return popup;
+    }
+    const shortcut = a.locator('#plugin-shortcuts .plugin-shortcut--launchable').first();
+    await shortcut.waitFor();
+    await a.waitForSelector('#plugin-shortcuts [data-icon-source=otzaria]');
+    const shortcutText = await shortcut.getAttribute('data-tooltip');
+    const theme = (mode, cs) => a.evaluate(({mode,cs})=>window.events['theme.changed']({
+      mode,colorScheme:cs,radius:8,typography:{uiFont:'system-ui, sans-serif'}
+    }),{mode,cs});
+    const light = {primary:'#805438',surfaceContainerHigh:'#eee1d4',onSurface:'#30251c',outlineVariant:'#beafa3'};
+    const dark = {primary:'#d4ab8a',surfaceContainerHigh:'#3b332e',onSurface:'#eee5da',outlineVariant:'#726259'};
+    const appearance = () => tooltip.evaluate(node=>{
+      const style=getComputedStyle(node);
+      return [style.backgroundColor,style.color,style.borderTopColor,style.borderRadius,style.pointerEvents];
+    });
+    await theme('light',light);
+    await hoverTip(shortcut,shortcutText);
+    assert.deepEqual(await appearance(),['rgb(238, 225, 212)','rgb(48, 37, 28)','rgb(190, 175, 163)','8px','none']);
+    await theme('dark',dark);
+    await tooltip.waitFor({state:'visible'});
+    assert.deepEqual(await appearance(),['rgb(59, 51, 46)','rgb(238, 229, 218)','rgb(114, 98, 89)','8px','none']);
+    await a.evaluate(()=>window.HomeI18n.setLanguage('en'));
+    await a.waitForFunction(()=>document.querySelector('#home-tooltip').textContent.startsWith('Open '));
+    await a.keyboard.press('Escape');
+    await tooltip.waitFor({state:'hidden'});
+    assert.equal(await shortcut.getAttribute('aria-describedby'),null);
+    await a.evaluate(()=>window.HomeI18n.setLanguage('he'));
+    await theme('light',light);
+
+    // Check all viewport edges and wrapping at a narrow WebView size.
+    await a.setViewportSize({width:340,height:420});
+    await a.evaluate(()=>{
+      for(const [i,x,y] of [[0,0,0],[1,312,0],[2,0,392],[3,312,392]]) {
+        const button=document.createElement('button');
+        button.id='tooltip-edge-'+i;
+        button.textContent='+';
+        button.dataset.tooltip='Long tooltip message '.repeat(8).trim();
+        button.style.cssText='position:fixed;z-index:1000;width:28px;height:28px;left:'+x+'px;top:'+y+'px;padding:0';
+        document.body.append(button);
+      }
+    });
+    for(let i=0;i<4;i++) {
+      const edge=a.locator('#tooltip-edge-'+i);
+      await a.mouse.move(170,210);
+      await hoverTip(edge,(await edge.getAttribute('data-tooltip')));
+      await a.keyboard.press('Escape');
+      await tooltip.waitFor({state:'hidden'});
+    }
+    // The pending or visible tooltip is cleared if its anchor is removed.
+    await a.mouse.move(170,210);
+    await hoverTip(a.locator('#tooltip-edge-3'),(await a.locator('#tooltip-edge-3').getAttribute('data-tooltip')));
+    await a.evaluate(()=>document.querySelectorAll('[id^=tooltip-edge-]').forEach(b=>b.remove()));
+    await tooltip.waitFor({state:'hidden'});
+    await a.setViewportSize({width:1024,height:740});
+    await a.mouse.move(0,100);
+    await hoverTip(a.locator('#home-settings'),'הגדרות דף הבית');
+    await a.evaluate(()=>window.events['plugin.suspended']());
+    await tooltip.waitFor({state:'hidden'});
+    await a.evaluate(()=>window.events['plugin.resumed']());
+    await a.waitForSelector('#home-settings');
+    if (process.env.TEST_ARTIFACT_DIR) {
+      await a.mouse.move(0,100);
+      await hoverTip(shortcut,await shortcut.getAttribute('data-tooltip'));
+      await a.screenshot({path:path.join(process.env.TEST_ARTIFACT_DIR,'themed-tooltip.png')});
+      await a.mouse.move(0,100);
+    }
+    assert.equal(await a.locator('body [title]').count(),0);
+    console.log('Themed tooltips: host colors, English/Hebrew, four viewport edges, wrapping, anchor removal, dismissal and suspend passed.');
+
     await a.waitForSelector('[data-icon-source=otzaria]');
     assert.deepEqual(await registration(),{enabled:true,newTab:true});
     assert.equal(await a.locator('.plugin-shortcut:visible').count(),3);
@@ -240,7 +327,23 @@ const root = path.resolve(__dirname, '..');
     await a.click('#home-settings');
     await forced.hover();
     assert.equal(await a.locator('#home-store-reason').innerText(), reason);
-    assert.equal(await forced.getAttribute('title'), reason);
+    assert.equal(await forced.getAttribute('data-tooltip'), reason);
+    await a.mouse.move(0,100);
+    await hoverTip(forced,reason);
+    // Older embedded engines can render the same tooltip without Popover.
+    await a.mouse.move(0,100);
+    await tooltip.waitFor({state:'hidden'});
+    await a.evaluate(()=>{window.originalShowPopover=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'showPopover'); Object.defineProperty(HTMLElement.prototype,'showPopover',{configurable:true,value:undefined});});
+    await forced.hover();
+    await tooltip.waitFor({state:'visible'});
+    assert.equal(await tooltip.textContent(),reason);
+    const fallbackBox=await tooltip.boundingBox();
+    const modalBox=await a.locator('#homeSettingsDialog').boundingBox();
+    assert.ok(fallbackBox.x>=modalBox.x && fallbackBox.y>=modalBox.y &&
+      fallbackBox.x+fallbackBox.width<=modalBox.x+modalBox.width+1 &&
+      fallbackBox.y+fallbackBox.height<=modalBox.y+modalBox.height+1);
+    await a.evaluate(()=>Object.defineProperty(HTMLElement.prototype,'showPopover',window.originalShowPopover));
+
     assert.equal(await forced.evaluate(node => getComputedStyle(node).filter), 'grayscale(1)');
     assert.equal(await store.isChecked(), true);
     assert.equal(await store.isDisabled(), true);
@@ -282,7 +385,7 @@ const root = path.resolve(__dirname, '..');
       await a.waitForFunction(()=>document.querySelectorAll('#plugin-shortcuts [data-icon-source=otzaria]').length===3);
       assert.equal(await store.isDisabled(),false);
       assert.equal(await store.isChecked(),false);
-      assert.equal(await forced.getAttribute('title'),null);
+      assert.equal(await forced.getAttribute('data-tooltip'),null);
       assert.equal(await savedStore(),false);
     };
     await refreshIcons(null);
@@ -292,7 +395,7 @@ const root = path.resolve(__dirname, '..');
       await waitForStore();
       assert.equal(await store.isChecked(),true);
       assert.equal(await store.isDisabled(),true);
-      assert.equal(await forced.getAttribute('title'),reason);
+      assert.equal(await forced.getAttribute('data-tooltip'),reason);
       await refreshIcons(null);
       await waitForNative();
     }
@@ -320,7 +423,7 @@ const root = path.resolve(__dirname, '..');
     await a.click('#home-settings');
     assert.equal(await store.isDisabled(),true);
     assert.equal(await store.isChecked(),true);
-    assert.equal(await forced.getAttribute('title'),reason);
+    assert.equal(await forced.getAttribute('data-tooltip'),reason);
     assert.equal(await a.evaluate(()=>localStorage.getItem('sdk:home_page_preferences_v1')), null);
     // Upgrade from the experimental build 47. Its obsolete switch must
     // neither block fallback nor overwrite the user's normal Store setting.
@@ -332,7 +435,7 @@ const root = path.resolve(__dirname, '..');
     assert.equal(await a.locator('input[name=autoStoreIcons]').count(),0);
     assert.equal(await store.isChecked(),true);
     assert.equal(await store.isDisabled(),true);
-    assert.equal(await forced.getAttribute('title'),reason);
+    assert.equal(await forced.getAttribute('data-tooltip'),reason);
     assert.equal(await savedStore(),false);
     assert.equal(await a.locator('[data-plugin-key="id:one"] [data-icon-source=store]').count(),1);
     await refreshIcons(null);
