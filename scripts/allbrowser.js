@@ -50,7 +50,10 @@ try {
     console.log(`\nRunning ${suite}${archive ? ' against the verified package' : ''}`);
     const result = spawnSync(process.execPath, [filename], { cwd: repository, env: environment, stdio: 'inherit' });
     report.suites.push({ name: suite, passed: result.status === 0, exitCode: result.status, signal: result.signal });
-    if (result.error || result.status !== 0) throw result.error || new Error(`${suite} failed`);
+    if (result.error || result.status !== 0) {
+      console.error(result.error || new Error(`${suite} failed`));
+      process.exitCode = 1;
+    }
   }
 } catch (error) {
   console.error(error);

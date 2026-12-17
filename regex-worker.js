@@ -36,8 +36,11 @@ function scanText(text, limit) {
     // the reader anchor and the existing bound even for enormous matches.
     const matchEnd = match.index + match[0].length;
     const snippetEnd = Math.min(snippetStart + 700, Math.max(lineEnd, matchEnd));
+    let endIndex = lineIndex;
+    for (let i = match.index; i < matchEnd; i++) if (text.charCodeAt(i) === 10) endIndex++;
     matches.push({
       index: lineIndex,
+      endIndex,
       offset: match.index,
       text: text.slice(snippetStart, snippetEnd).trim(),
       continuesToNextLine: matchEnd > lineEnd,

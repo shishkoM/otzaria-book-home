@@ -49,7 +49,7 @@ const server = http.createServer((req,res)=>{
      }
      if(method==='storage.get') {
       if(payload.key==='home_page_content_search_settings_v1'&&location.search.includes('regex'))return Promise.resolve({
-       mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{books:[{id:1,bookId:'book',title:'ספר לבדיקה',type:'text',source:'library'}]}
+       mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{books:[{id:1,...(location.search.includes('multi')?{bookUid:'verified-book'}:{}),bookId:'book',title:'ספר לבדיקה',type:'text',source:'library'}]}
       });
       return Promise.resolve(null);
      }
@@ -66,6 +66,7 @@ const server = http.createServer((req,res)=>{
    window.addEventListener('DOMContentLoaded',()=>window.__events['plugin.boot']?.({app:{version:'0.9.98.1',language:'he',textDirection:'rtl'},permissions:['library.books.read','library.content.read','reader.open','history.read','search.fulltext.read']}));
   });
   const address=`http://127.0.0.1:${server.address().port}/index.html`;
+  await require("./issue13.cjs")(browser,address);
   await page.goto(address);
   await page.evaluate(()=>window.HomeDiagnostics.enable());
   await page.fill('#content-search','בדיקה');await page.locator('#content-search').press('Enter');
@@ -117,6 +118,31 @@ const server = http.createServer((req,res)=>{
   await page.fill('#content-search','(a+)+$');await page.locator('#content-search').press('Enter');
   await page.waitForFunction(()=>document.querySelector('#content-search-status').textContent.includes('מגבלת זמן החישוב'),null,{timeout:10000});
   assert.ok(await page.evaluate(()=>window.__heartbeat)>10,'main-thread input/timers remain responsive while Regex Worker is stuck');
+  await page.goto(address+'?regex=1&multi');
+  await page.evaluate(()=>{
+   window.__bookText='before\nalpha\nbeta\nafter\nnext';
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text;}}});
+   const call=window.Otzaria.call;
+   window.Otzaria.call=(method,p={})=>{
+    if(method!=='reader.getSectionTextMap')return call(method,p);
+    const {bookUid,bookId,sectionIndex}=p;
+    return Promise.resolve({bookUid,bookId,sectionIndex,renderedText:window.__bookText.split('\n')[sectionIndex]});
+   };
+  });
+  await page.fill('#content-search','alpha\\nbeta');
+  await page.press('#content-search','Enter');
+  await page.click('.search-preview-trigger');
+  await page.click('#content-preview-context');
+  await page.waitForSelector('#content-context-after:not(:empty)');
+  assert.equal(await page.textContent('#content-context-before'),'before');
+  assert.equal(await page.textContent('#content-context-after'),'after');
+  await page.click('#content-after-more');
+  assert.equal(await page.textContent('#content-context-after'),'after\nnext');
+  await page.click('#content-copy-context');
+  assert.match(await page.evaluate(()=>window.copied),/ספר לבדיקה[^\n]*\nbefore\nalpha\nbeta\nafter\nnext$/);
+  await page.click('#content-preview-copy');
+  assert.match(await page.evaluate(()=>window.copied),/ספר לבדיקה[^\n]*\nalpha\nbeta$/);
+  console.log('Issue 14: verified multiline match, next line, expansion and both clipboard formats.');
   // Reproduce the actual Windows host's opaque file:// origin without
   // relaxing Chromium's file-access security. The blob worker must work here.
   await page.goto(pathToFileURL(path.join(root,'index.html')).href+'?regex=1');
@@ -147,12 +173,14 @@ const server = http.createServer((req,res)=>{
    const call=window.Otzaria.call.bind(window.Otzaria);
    const stored=new Map();
    window.Otzaria.call=(method,payload={})=>{
+    if(method==='storage.list')return Promise.resolve([...stored.keys()]);
+    if(method==='storage.remove')return Promise.resolve(stored.delete(payload.key));
     if(method==='storage.get' && stored.has(payload.key))return Promise.resolve(stored.get(payload.key));
     if(method==='storage.set'){stored.set(payload.key,structuredClone(payload.value));return Promise.resolve(true);}
     if(method==='reader.getSectionTextMap'){
      window.__calls.push({method,payload});
      const {bookId,bookUid,sectionIndex}=payload;
-     const renderedText=bookUid==='alt-uid'?['פרק קודם','הלכות שבת','פרק הבא'][sectionIndex-91]:
+     const renderedText=bookUid==='alt-uid'?['לפני הקודם','פרק קודם','הלכות שבת','פרק הבא','אחרי הבא'][sectionIndex-90]:
        ['לפני','יְצִיאוֹת הַשַּׁבָּת שְׁתַּיִם שֶׁהֵן אַרְבַּע בִּפְנִים.','אחרי'][sectionIndex];
      const reply={bookId,bookUid,sectionIndex,renderedText};
      if(window.delaySection)return new Promise(resolve=>window.replySection=()=>resolve(reply));
@@ -212,6 +240,15 @@ const server = http.createServer((req,res)=>{
   assert.equal(await page.textContent('#content-context-before'),'פרק קודם');
   assert.match(await page.textContent('#content-location-list'),/משנה שבת/);
   assert.doesNotMatch(await page.textContent('#content-location-list'),/משנה תורה/);
+  await page.click('#content-before-more');
+  await page.click('#content-after-more');
+  assert.equal(await page.textContent('#content-context-before'),'לפני הקודם\nפרק קודם');
+  assert.equal(await page.textContent('#content-context-after'),'פרק הבא\nאחרי הבא');
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.lastCopy=text;}}}));
+  await page.click('#content-copy-context');
+  assert.match(await page.evaluate(()=>window.lastCopy),/פרק ב[\s\S]*לפני הקודם\nפרק קודם\nהלכות שבת\nפרק הבא\nאחרי הבא/);
+  await page.click('#content-preview-copy');
+  assert.doesNotMatch(await page.evaluate(()=>window.lastCopy),/לפני הקודם/);
   await page.screenshot({path:path.join(artifacts,'search-context.png')});
   await page.click('#content-preview-add');
   await page.waitForSelector('#toolbarCardDialog[open]');
@@ -240,6 +277,21 @@ const server = http.createServer((req,res)=>{
   await page.keyboard.press('Escape');
   await page.waitForSelector('#content-preview',{state:'hidden'});
   assert.equal(await page.evaluate(()=>document.activeElement.id),'content-search');
+  await page.click('#content-collect');
+  await page.locator('.collect-source').first().check();
+  await page.locator('.search-preview-trigger').first().click();
+  await page.selectOption('#content-preview-source','1');
+  await page.click('#content-preview-collect');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.querySelector('#content-collect-add').textContent.includes('(2)'));
+  await page.click('#content-collect-add');
+  await page.click('#toolbarCardList button');
+  await page.waitForSelector('#groupDialog[open]');
+  assert.match(await page.textContent('#card-draft-status'),/1/);
+  await page.click('#cancelButton');
+  assert.deepEqual(await sources(),entries);
+  assert.equal(await page.locator('.collect-source:checked').count(),1);
+  await page.click('#content-collect');
   await page.press('#content-search','F4');
   await page.click('#content-location-list button');
   await page.waitForFunction(()=>window.__calls.some(x=>x.method==='reader.openBook'&&x.payload.bookUid==='alt-uid'&&x.payload.index===92));
@@ -277,6 +329,7 @@ const server = http.createServer((req,res)=>{
   await page.screenshot({path:path.join(artifacts,'search-mobile-en.png')});
   await page.evaluate(()=>window.HomeI18n.setLanguage('he','rtl'));
   await page.keyboard.press('Escape');
+  await page.locator('#content-preview[open]').waitFor({state:'detached'});
   await page.setViewportSize({width:1024,height:780});
   const countQueries=()=>page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').length);
   const queries=await countQueries();

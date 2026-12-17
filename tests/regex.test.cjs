@@ -24,6 +24,7 @@ test('Regex matches across the 5,000-character retrieval boundary and across lin
  const matches=syncWorker('אב\\nגד').scan(text).matches;
  assert.equal(matches.length,1);assert.equal(matches[0].offset,4998);assert.equal(matches[0].index,0);
  assert.equal(matches[0].continuesToNextLine,true);
+ assert.equal(matches[0].endIndex,1);
  assert.match(matches[0].text,/אב\nגד$/);
  const long=syncWorker('a[\\s\\S]*z').scan('a\n'+'x'.repeat(2000)+'z').matches[0];
  assert.equal(long.text.length,700);
@@ -82,7 +83,7 @@ test('full-book fallback respects the exact final RPC budget and skips artificia
  vm.createContext(context);vm.runInContext(sourceFunction('runRegexFullScanInSelectedBooks'),context);
  const worker={call:async(...args)=>{workerCalls.push(args);return{matches:[],truncated:false};}};
  const scanned=await context.runRegexFullScanInSelectedBooks('$',worker,{scope:{books:[{id:1,title:'book'}]}},1,Date.now());
- assert.deepEqual(calls.map(c=>c.limit),[5000,5000,2001]);
+ assert.deepEqual(calls.map(c=>c.limit),[5000,5000,2001,1]);
  assert.equal(workerCalls.length,0,'cut prefixes never reach a matcher that could create false EOF matches');
  assert.equal(scanned.truncated,true);assert.equal(scanned.skippedBooks,1);
 });
@@ -111,4 +112,34 @@ test('a selected-book scan does not bypass intersecting author/category/era/base
  }
  assert.equal(await context.runRegexFullScanInSelectedBooks('term',{}, {scope:{books:[{id:1}]},facets:'/other'},1,Date.now()),null);
  assert.equal(rpcCalls,0);
+});
+
+test('one MiB Regex boundary verifies EOF, never matches a cut suffix and can continue',async()=>{
+ const max=1024*1024;
+ for(const query of ['needle','needle$']) {
+  const lengths=[max-1,max,max+1,64], calls=[], workerLengths=[];
+  const context={
+   REGEX_MAX_CHARS_PER_BOOK:max, REGEX_MAX_TOTAL_CHARS:2*max, REGEX_MAX_BOOKS:3, REGEX_MAX_RESULTS:500, REGEX_TOTAL_BUDGET_MS:20000,
+   isCurrentContentSearch:()=>true,awaitContentSearchTask:p=>p,Date,Map,numericBookId:Number,
+   contentSearchResultKey:JSON.stringify,unwrapHostResponse:v=>v,cards:[],
+   window:{Otzaria:{call:async(method,p)=>{
+    assert.equal(method,'library.getBookContent');
+    calls.push(p);
+    return texts[p.id].slice(p.offset,p.offset+p.limit);
+   }}}
+  };
+  const texts=lengths.map(n=>'x'.repeat(Math.min(n,max)-6)+'needle'+(n>max?'!':''));
+  vm.createContext(context);
+  vm.runInContext(sourceFunction('runRegexFullScanInSelectedBooks'),context);
+  const engine=syncWorker(query,true);
+  const worker={call:async(method,p)=>{workerLengths.push(p.text.length);return engine.scan(p.text);}};
+  const progress={},settings={scope:{books:lengths.map((n,id)=>({id,bookUid:'uid'+id,title:'book'+id}))}};
+  const scan=()=>context.runRegexFullScanInSelectedBooks(query,worker,settings,1,Date.now(),null,progress);
+  let result=await scan();
+  assert.deepEqual([result.scanned,result.skippedBooks,result.remaining,result.found.length],[2,0,2,2]);
+  result=await scan();
+  assert.deepEqual([result.scanned,result.skippedBooks,result.remaining,result.found.length],[3,1,0,3]);
+  assert.deepEqual(workerLengths,[max-1,max,64]);
+  assert.deepEqual(calls.filter(p=>p.offset===max).map(p=>[p.id,p.limit]),[[1,1],[2,1]]);
+ }
 });

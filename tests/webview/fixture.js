@@ -20,6 +20,8 @@
         case 'icons.resolve': return ok({icons:{}});
         case 'plugin.openSelf': return ok(true);
         case 'search.getOptions': return ok({});
+        case 'storage.list': return ok([...sdk.keys()]);
+        case 'storage.remove': return ok(sdk.delete(p.key));
         case 'storage.get': return ok(sdk.get(p.key) ?? null);
         case 'storage.set': if(p.key==='home_page_cards_v1') writes++; sdk.set(p.key,p.value);return ok(true);
         case 'reader.getCurrentState': return ok(!opened?{openTabs:[]}:{

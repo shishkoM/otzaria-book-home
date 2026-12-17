@@ -3,7 +3,7 @@
 
   const MIN_QUERY_LENGTH = 2;
   const SEARCH_LIMIT = 10;
-  const SEARCH_DELAY_MS = 220;
+  const SEARCH_DELAY_MS = 105;
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
   let hiddenPluginPreferencesLoaded = false;
@@ -12,14 +12,13 @@
   let pluginInstalledSyncPromise = null;
   let pluginInstalledSyncPending = false;
   const CARDS_STORAGE_KEY = 'home_page_cards_v1';
-  const CARDS_SCHEMA_VERSION = 2;
-  const CARDS_QUARANTINE_KEY = 'home_page_cards_quarantine_v1';
+  const CARDS_SCHEMA_VERSION = 3;
   const CONTENT_SEARCH_SETTINGS_KEY = 'home_page_content_search_settings_v1';
   const CONTENT_SEARCH_HISTORY_KEY = 'home_page_content_search_history_v1';
   const CONTENT_SEARCH_HISTORY_LIMIT = 30;
   const CONTENT_SAVED_KEY = 'home_page_saved_searches_v1';
   const searchUI = (id) => document.getElementById('content-' + id);
-  const CARD_SEARCH_DELAY_MS = 220;
+  const CARD_SEARCH_DELAY_MS = 105;
   const CLOSED_HISTORY_LIMIT = 100;
   const CARD_BOOK_TYPES = new Set(['text', 'pdf', 'epub', 'docx', 'external']);
   const uiLocale = () => window.HomeI18n?.language === 'en' ? 'en-US' : 'he-IL';
@@ -192,6 +191,7 @@
   let loadedCardsLocalSnapshot = null;
   let cardsFutureStorageBlocked = false;
   let editingCardId = null;
+  let editorOriginalCard = null;
   let editingCardBooks = [];
   let cardSearchTimer = null;
   let cardSearchSequence = 0;
@@ -642,6 +642,9 @@
   const activeCardOpenIds = new Set();
   let pendingCardOpenResume = null;
   let cardsDataQuarantined = false;
+  let cardBaseline = null;
+  let cardLoadGeneration = 0;
+  let cardTrash = [];
 
   const defaultContentSearchSettings = Object.freeze({
     mode: 'exact',
@@ -1128,7 +1131,17 @@
     return id ? cards.find((card) => String(card.id) === id) || null : null;
   }
 
+  function duplicateNames(items) {
+    const used = new Set(), duplicates = new Set();
+    for (const item of items) {
+      if (used.has(item.name)) duplicates.add(item.name);
+      used.add(item.name);
+    }
+    return duplicates;
+  }
+
   function renderContentScopeCardOptions() {
+    const duplicates = duplicateNames(cards);
     const selected = String(contentScope.cardId || '');
     contentScopeCard.replaceChildren();
     const none = document.createElement('option');
@@ -1140,7 +1153,7 @@
       option.value = String(card.id);
       const suffix = card.hiddenFromHome ? ` ${window.HomeI18n?.t('(מוסתר מדף הבית)') || '(מוסתר מדף הבית)'}` : '';
       option.dataset.i18nSkip = '';
-      option.textContent = card.books.length ? `${card.name}${suffix}` : `${card.name}${suffix} ${window.HomeI18n?.t('(ללא ספרים)') || '(ללא ספרים)'}`;
+      option.textContent = card.books.length ? `${duplicates.has(card.name) ? cardDetail(card) : card.name}${suffix}` : `${card.name}${suffix} ${window.HomeI18n?.t('(ללא ספרים)') || '(ללא ספרים)'}`;
       option.disabled = !card.books.length;
       contentScopeCard.append(option);
     }
@@ -1913,7 +1926,10 @@
     };
   }
 
+  searchUI('scan-more').addEventListener('click', continueRegexScan);
+
   function resetContentSearchMeta() {
+    searchUI('scan-more').classList.add('hidden');
     contentSearchMeta = emptyContentSearchMeta();
     contentBookCountsVisibleLimit = 100;
     contentBookCountsPanel.classList.add('hidden');
@@ -1965,6 +1981,8 @@
     searchUI('return').classList.toggle('hidden', !scoped);
     searchUI('focused-book').textContent = op?.focusedBook || '';
     searchUI('copy-page').classList.toggle('hidden', !canRead);
+    searchUI('collect').classList.toggle('hidden', !canRead);
+    updateCollection();
     searchUI('breakdown').classList.toggle('hidden', scoped || !op?.basePayload || op.localResults != null ||
       !op.pageComplete || Boolean(contentSearchMeta.bookCounts.length) || (!canRead && !op.counting));
     searchUI('breakdown').disabled = busy || Boolean(op?.counting);
@@ -2308,6 +2326,10 @@
 
   async function copySearchRows(rows, feedback) {
     const content = rows.map((hit) => [resultSource(hit), resultText(hit)].filter(Boolean).join('\n')).join('\n\n');
+    return writeSearchText(content, feedback);
+  }
+
+  async function writeSearchText(content, feedback) {
     if (!content) return;
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(content);
@@ -2336,6 +2358,10 @@
 
   function resetPreviewContext() {
     ++contextGeneration;
+    for (const id of ['before-more', 'after-more', 'copy-context']) {
+      searchUI(id).classList.add('hidden');
+      searchUI(id).onclick = null;
+    }
     searchUI('context-before').replaceChildren();
     searchUI('context-after').replaceChildren();
     searchUI('context-status').replaceChildren();
@@ -2349,6 +2375,7 @@
     if (!result) return;
     ++previewGeneration;
     previewSource = result;
+    updateCollection();
     resetPreviewContext();
     searchUI('preview-source').value = String(which);
     const locations = searchUI('location-list');
@@ -2425,7 +2452,7 @@
   }
 
   async function expandPreviewContext() {
-    const result = previewSource;
+    let result = previewSource;
     const button = searchUI('preview-context');
     const status = searchUI('context-status');
     const expanded = button.getAttribute('aria-expanded') === 'true';
@@ -2466,24 +2493,73 @@
     };
     const center = await section(index);
     if (!current()) return;
-    const continuation = center && result.continuesToNextLine ? await section(index+1) : '';
-    if (!current()) return;
-    if (!verifiedPreviewLine(center, snippet, continuation)) {
+    const lines = snippet.split(/\r?\n/);
+    const end = result.continuesToNextLine ? (result.matchEndIndex ?? index + lines.length - 1) : index;
+    // A bounded snippet may not show the actual end of a long match. Do not
+    // infer an adjacent section from a clipped or unverifiable continuation.
+    let verified = !result.continuesToNextLine && verifiedPreviewLine(center, snippet);
+    if (result.continuesToNextLine && lines.length > 1 && lines.length <= 12 &&
+        end === index + lines.length - 1 && verifiedPreviewLine(center, lines[0])) {
+      const rest = await Promise.all(lines.slice(1).map((_, i) => section(index + i + 1)));
+      if (!current()) return;
+      verified = rest.every((line, i) => verifiedPreviewLine(line, lines[i + 1])) &&
+        verifiedPreviewLine(center, snippet, rest.join('\n'));
+    }
+    if (!verified) {
       resetPreviewContext();
       status.textContent = t('אין הקשר מאומת למיקום הזה.');
       return;
     }
-    const [before, after] = await Promise.all([section(index-1),
-      result.continuesToNextLine ? '' : section(index+1)]);
+    const [before, after] = await Promise.all([section(index-1), section(end+1)]);
     if (!current()) return;
     searchUI('context-before').textContent = compactContextText(before,true);
     searchUI('context-after').textContent = compactContextText(after,false);
     if (!snippet) {
       const text = compactContextText(center,false);
-      previewSource = { ...result, text };
+      previewSource = result = { ...result, text };
       renderSearchSnippet(searchUI('preview-text'), previewSource);
       searchUI('preview-copy').disabled = false;
     }
+    const copy = searchUI('copy-context');
+    copy.classList.toggle('hidden', !before && !after);
+    copy.onclick = () => {
+      if (!current()) return;
+      const visible = ['context-before', 'preview-text', 'context-after'].map(id => searchUI(id).textContent);
+      void writeSearchText([resultSource(result), ...visible].filter(Boolean).join('\n'), searchUI('preview-feedback'));
+    };
+    function offerMore(direction, first, offset) {
+      const more = searchUI(direction + '-more');
+      const target = searchUI('context-' + direction);
+      const backwards = direction === 'before';
+      let next = offset;
+      let count = 1;
+      more.disabled = false;
+      more.classList.toggle('hidden', !first || next < 0);
+      more.onclick = async () => {
+        if (!current() || more.disabled) return;
+        more.disabled = true;
+        const line = await section(next);
+        if (!current()) return;
+        if (!line) {
+          more.classList.add('hidden');
+          status.textContent = t('אין קטעים סמוכים זמינים.');
+          return;
+        }
+        const text = compactContextText(line, backwards);
+        const body = target.closest('.search-preview-body');
+        const anchor = searchUI('preview-text');
+        const previous = anchor.getBoundingClientRect().top;
+        if (backwards) target.prepend(text + '\n');
+        else target.append('\n' + text);
+        if (backwards) body.scrollTop += anchor.getBoundingClientRect().top - previous;
+        next += backwards ? -1 : 1;
+        more.disabled = false;
+        more.classList.toggle('hidden', ++count >= 12 || next < 0);
+        status.textContent = '';
+      };
+    }
+    offerMore('before', before, index - 2);
+    offerMore('after', after, end + 2);
     status.textContent = t(before || after || !snippet
       ? 'ההעתקה כוללת רק את הקטע הנבחר ואת מקורו.' : 'אין קטעים סמוכים זמינים.');
     searchUI('preview-text').scrollIntoView({block:'nearest'});
@@ -2499,6 +2575,100 @@
       ref, positions:[{index,ref}], positionMode:'fixed' });
   }
 
+  function collectionKey(hit) {
+    return JSON.stringify([cardBookIdentityKey(hit), hit.index]);
+  }
+
+  function updateCollection() {
+    const op = contentSearchOperation;
+    const selection = op?.collection;
+    const active = !!selection;
+    const button = searchUI('collect');
+    button.textContent = t(active ? 'ביטול איסוף' : 'איסוף מקורות');
+    button.setAttribute('aria-pressed', String(active));
+    const add = searchUI('collect-add');
+    add.classList.toggle('hidden', !selection?.size);
+    add.textContent = t('הוסף לכרטיס') + ' (' + (selection?.size || 0) + ')';
+    for (const box of contentSearchResults.querySelectorAll('.collect-source')) {
+      box.classList.toggle('hidden', !active);
+      box.checked = !!selection?.has(box.value);
+    }
+    const chosen = !!previewSource && selection?.has(collectionKey(previewSource));
+    searchUI('preview-collect').setAttribute('aria-pressed', String(!!chosen));
+    searchUI('preview-collect').textContent = t(chosen ? 'הסר מהבחירה' : 'בחר מקור');
+  }
+
+  async function toggleSource(hit, feedback) {
+    const op = contentSearchOperation;
+    if (!hit || !op || op.cancelled) return;
+    const selected = op.collection ||= new Map();
+    const key = collectionKey(hit);
+    const ticket = previewGeneration;
+    const current = () => op === contentSearchOperation && !op.cancelled &&
+      op.collection === selected && (feedback !== searchUI('preview-feedback') || ticket === previewGeneration);
+    try {
+      if (selected.has(key)) selected.delete(key);
+      else {
+        const book = await exactSourceBook(hit);
+        if (!current()) return;
+        if (selected.size >= CARD_MAX_BOOKS) { feedback.textContent = t('הבחירה הגיעה למגבלת הכרטיס.'); return; }
+        selected.set(key, book);
+      }
+      feedback.textContent = t('מקורות שנבחרו') + ' ' + selected.size;
+    } catch {
+      if (current()) feedback.textContent = t('אין זיהוי ודאי של הספר והמיקום להוספה לכרטיס.');
+    } finally { updateCollection(); }
+  }
+
+  async function exactSourceBook(hit) {
+    if (!hit.type && hit.bookUid) {
+      const metadata = unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', {bookUid:hit.bookUid}));
+      if (metadata?.bookUid === hit.bookUid) hit = {...metadata, ...hit, type:metadata.type};
+    }
+    const book = previewCardBook(hit);
+    if (!book) throw new Error('Missing exact result identity');
+    return book;
+  }
+
+  function planCollectedBooks(existing, picked) {
+    const books = cloneData(existing);
+    let added = 0;
+    for (const book of picked) {
+      const position = book.positions[0];
+      const matches = books.filter(item => item.positionMode !== 'last' && sameCardBook(item, book));
+      if (matches.some(item => item.positions.some(p => p.index === position.index))) continue;
+      if (matches.length) {
+        if (matches[0].positions.length >= CARD_MAX_POSITIONS_PER_BOOK) return null;
+        matches[0].positions.push({ ...position });
+      } else {
+        if (books.length >= CARD_MAX_BOOKS) return null;
+        books.push(cloneData(book));
+      }
+      added++;
+    }
+    return { books, added };
+  }
+
+  searchUI('collect').addEventListener('click', () => {
+    const op = contentSearchOperation;
+    if (!op || op.cancelled) return;
+    op.collection = op.collection ? null : new Map();
+    searchUI('action-feedback').textContent = '';
+    updateCollection();
+  });
+  searchUI('preview-collect').addEventListener('click', () => void toggleSource(previewSource, searchUI('preview-feedback')));
+  searchUI('collect-add').addEventListener('click', async () => {
+    const op = contentSearchOperation;
+    if (cardsLoadPromise) await cardsLoadPromise;
+    if (op !== contentSearchOperation || op?.cancelled || !op?.collection?.size) return;
+    const picked = [...op.collection.values()];
+    if (!planCollectedBooks([], picked)) {
+      searchUI('action-feedback').textContent = t('הבחירה הגיעה למגבלת הכרטיס.');
+      return;
+    }
+    openToolbarCardPicker(picked);
+  });
+
   async function addPreviewToCard() {
     const source = previewSource;
     const ticket = previewGeneration;
@@ -2511,14 +2681,8 @@
     try {
       if (cardsLoadPromise) await cardsLoadPromise;
       if (!current()) return;
-      let hit = source;
-      if (!hit.type && hit.bookUid) {
-        const metadata = unwrapHostResponse(await window.Otzaria.call('library.getBookMetadata', {bookUid:hit.bookUid}));
-        if (!current()) return;
-        if (metadata?.bookUid === hit.bookUid) hit = {...metadata, ...hit, type:metadata.type};
-      }
-      const book = previewCardBook(hit);
-      if (!book) throw new Error('missing exact result identity');
+      const book = await exactSourceBook(source);
+      if (!current()) return;
       openToolbarCardPicker(book);
     } catch {
       if (current()) searchUI('preview-feedback').textContent = t('אין זיהוי ודאי של הספר והמיקום להוספה לכרטיס.');
@@ -2539,7 +2703,12 @@
     searchUI('location-list').replaceChildren();
     searchUI('preview-text').replaceChildren();
     previewIndex = -1;
-    if (previewReturnFocus?.isConnected) previewReturnFocus.focus({preventScroll:true});
+    // The close event is asynchronous. Do not steal focus from a card or
+    // menu that the user has already activated after dismissing the dialog.
+    const active = document.activeElement;
+    if (previewReturnFocus?.isConnected && (!active || active === document.body || searchUI('preview').contains(active))) {
+      previewReturnFocus.focus({preventScroll:true});
+    }
     previewReturnFocus = null;
   });
   searchUI('preview-prev').addEventListener('click', () => previewSearchResult(previewIndex - 1));
@@ -2606,7 +2775,15 @@
       if (result.merged?.length && meta.querySelector('.content-result-merged-count')) {
         preview.append(meta.querySelector('.content-result-merged-count'));
       }
-      row.append(button, preview);
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'collect-source';
+      box.value = collectionKey(result);
+      box.checked = !!contentSearchOperation?.collection?.has(box.value);
+      box.classList.toggle('hidden', !contentSearchOperation?.collection);
+      box.setAttribute('aria-label', t('בחר מקור') + ' ' + resultSource(result));
+      box.addEventListener('change', () => void toggleSource(result, searchUI('action-feedback')));
+      row.append(box, button, preview);
       fragment.append(row);
     }
     contentSearchResults.append(fragment);
@@ -3223,7 +3400,7 @@
     return [...new Set(words.filter((word) => !ignored.has(word.toLowerCase())))].sort((a, b) => b.length - a.length).slice(0, 30);
   }
 
-  async function runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started, resolvedCard = null) {
+  async function runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started, resolvedCard = null, progress = {}) {
     const selectedCard = settings.scope.cardId ? (resolvedCard?.id === settings.scope.cardId ? resolvedCard : cards.find((card) => String(card.id) === String(settings.scope.cardId))) : null;
     const selectedBooks = selectedCard ? selectedCard.books : settings.scope.books;
     if (!Array.isArray(selectedBooks) || !selectedBooks.length) return null;
@@ -3232,16 +3409,28 @@
     if (settings.scope.authors?.length || settings.scope.categories?.length || settings.scope.eras?.length ||
         settings.scope.baseBooksOnly || String(settings.facets || '').trim() ||
         (settings.mode === 'advanced' && String(settings.negativeQuery || '').trim())) return null;
-    const found = new Map();
+    if (!progress.books) {
+      const editions = new Set();
+      progress.books = selectedBooks.filter(book => {
+        const uid = String(book.bookUid || '').trim();
+        const id = numericBookId(book.id);
+        const key = uid ? 'uid:' + uid : id !== null && book.source && book.type
+          ? JSON.stringify([book.source, book.type, id]) : null;
+        if (!key) return true;
+        if (editions.has(key)) return false;
+        editions.add(key);
+        return true;
+      });
+      Object.assign(progress, { cursor: 0, skipped: 0, found: new Map(), capped: false });
+    }
+    const { found, books } = progress;
     let totalChars = 0;
-    let truncated = selectedBooks.length > REGEX_MAX_BOOKS;
-    let skippedBooks = 0;
-    for (const book of selectedBooks.slice(0, REGEX_MAX_BOOKS)) {
+    const stop = Math.min(books.length, progress.cursor + REGEX_MAX_BOOKS);
+    for (; progress.cursor < stop; progress.cursor++) {
       if (!isCurrentContentSearch(sequence)) return null;
-      if (found.size >= REGEX_MAX_RESULTS || totalChars >= REGEX_MAX_TOTAL_CHARS || Date.now() - started >= REGEX_TOTAL_BUDGET_MS) {
-        truncated = true;
-        break;
-      }
+      if (found.size >= REGEX_MAX_RESULTS || totalChars >= REGEX_MAX_TOTAL_CHARS ||
+          Date.now() - started >= REGEX_TOTAL_BUDGET_MS) break;
+      const book = books[progress.cursor];
       const identity = {
         ...(book.bookUid ? { bookUid: String(book.bookUid) } : {}),
         ...(numericBookId(book.id) !== null ? { id: numericBookId(book.id) } : {}),
@@ -3249,7 +3438,7 @@
         ...(book.type ? { type: book.type } : {}),
         ...(book.source ? { source: book.source } : {})
       };
-      if (!identity.bookUid && identity.id == null && !identity.bookId) { truncated = true; skippedBooks += 1; continue; }
+      if (!identity.bookUid && identity.id == null && !identity.bookId) { progress.skipped++; continue; }
       const segments = [];
       let length = 0;
       let complete = false;
@@ -3266,19 +3455,37 @@
         totalChars += chunk.length;
         if (chunk.length < limit) { complete = true; break; }
       }
+      // A full final chunk does not distinguish EOF from a longer book.
+      // Probe a single character without appending it to the worker input.
+      if (!complete && length === REGEX_MAX_CHARS_PER_BOOK) {
+        if (totalChars >= REGEX_MAX_TOTAL_CHARS || Date.now() - started >= REGEX_TOTAL_BUDGET_MS) break;
+        const extra = unwrapHostResponse(await awaitContentSearchTask(window.Otzaria.call(
+          'library.getBookContent', { ...identity, offset: length, limit: 1 }), sequence));
+        if (!isCurrentContentSearch(sequence)) return null;
+        if (typeof extra !== 'string' || extra.length > 1) throw Error('Invalid end-of-book response');
+        totalChars += extra.length;
+        complete = extra.length === 0;
+      }
       // Arbitrary Regex cannot safely treat a cut prefix as an entire book:
       // $, lookahead and cross-boundary matches would have different semantics.
       // Skip incomplete books instead of reporting speculative false matches.
-      if (!complete) { truncated = true; skippedBooks += 1; continue; }
+      if (!complete) {
+        // A fresh batch can finish a book cut by the shared budget. A book
+        // exceeding its own hard limit can never be passed to the matcher.
+        if (length < REGEX_MAX_CHARS_PER_BOOK) break;
+        progress.skipped++;
+        continue;
+      }
       const result = await worker.call('scan', { text: segments.join(''), limit: REGEX_MAX_RESULTS - found.size });
       if (!isCurrentContentSearch(sequence)) return null;
-      truncated ||= result.truncated;
+      progress.capped ||= result.truncated;
       for (const match of result.matches) {
         const row = {
           ...identity, book: String(book.title || book.bookId || 'ספר'),
           bookId: String(book.bookId || book.title || ''), reference: `שורה ${match.index + 1}`,
           index: match.index, text: match.text, highlightQuery: match.match, openSearchQuery: match.match,
           continuesToNextLine: match.continuesToNextLine === true,
+          matchEndIndex: match.endIndex,
           matchOffset: match.offset
         };
         // Keep distinct matches at different offsets on a single line while
@@ -3286,7 +3493,10 @@
         found.set(`${contentSearchResultKey(row)}:${match.offset}`, row);
       }
     }
-    return { found: [...found.values()], truncated, skippedBooks };
+    const remaining = books.length - progress.cursor;
+    return { found: [...found.values()], truncated: !!(remaining || progress.skipped || progress.capped),
+      skippedBooks: progress.skipped, scanned: progress.cursor - progress.skipped, remaining };
+
   }
 
   function regexExpression(query) {
@@ -3323,7 +3533,51 @@
     return /(?:unknown (?:parameter|argument)|unsupported|not supported|unrecognized)[^\n]*regex|regex[^\n]*(?:unsupported|not supported|unknown|invalid)|valid \/…\/ regex|invalid (?:regex|regular expression)/i.test(details);
   }
 
-  async function runRegexContentSearch(query, sequence) {
+  async function showRegexBatch(operation) {
+    const { books, found, skipped, cursor, capped } = operation.scan;
+    if (!books || !isCurrentContentSearch(operation.sequence)) return;
+    const remaining = books.length - cursor;
+    const notice = [t('נסרקו') + ' ' + (cursor - skipped) + '/' + books.length,
+      t('נותרו') + ' ' + remaining, t('דולגו') + ' ' + skipped];
+    if (skipped) notice.push(t('ספרים חסרי זיהוי או מעל מגבלת הגודל לא נסרקו.'));
+    if (capped || (remaining && found.size >= REGEX_MAX_RESULTS)) notice.push(t('הסריקה הגיעה למגבלת התוצאות.'));
+    // The local result set grew. Its previous page fingerprints belong to
+    // the shorter scan, not to a competing index revision.
+    operation.pages.clear();
+    operation.fingerprints.clear();
+    operation.expectedTotal = null;
+    operation.pageComplete = false;
+    await presentLocalContentResults([...found.values()], operation.sequence, {
+      truncated: !!(remaining || skipped || capped), notice: notice.join(' · ')
+    });
+    if (isCurrentContentSearch(operation.sequence)) {
+      searchUI('scan-more').classList.toggle('hidden', !remaining || found.size >= REGEX_MAX_RESULTS);
+    }
+  }
+
+  async function continueRegexScan() {
+    const op = contentSearchOperation;
+    if (!op?.scan || !isCurrentContentSearch(op.sequence) || op.scanning || contentSearchLoadingMore) return;
+    if (contentSearchInput.value.trim() !== op.inputQuery || op.scan.settings !== JSON.stringify(readContentSettingsFromForm())) {
+      searchUI('scan-more').classList.add('hidden');
+      return;
+    }
+    op.scanning = true;
+    searchUI('scan-more').classList.add('hidden');
+    contentSearchResults.setAttribute('aria-busy', 'true');
+    updateResultTools();
+    try {
+      await runRegexContentSearch(op.inputQuery, op.sequence, true);
+    } finally {
+      op.scanning = false;
+      if (isCurrentContentSearch(op.sequence)) {
+        contentSearchResults.setAttribute('aria-busy', 'false');
+        updateContentSearchPagination();
+      }
+    }
+  }
+
+  async function runRegexContentSearch(query, sequence, resume = false) {
     const settings = readContentSettingsFromForm();
     query = regexExpression(query);
     if (query.length > 2000) {
@@ -3331,7 +3585,7 @@
       return true;
     }
     const operation = contentSearchOperation;
-    const native = nativeRegexPayload(query, settings);
+    const native = !resume && nativeRegexPayload(query, settings);
     if (native) {
       const payload = freezeContentSearchPayload(native);
       contentSearchBasePayload = payload;
@@ -3367,6 +3621,14 @@
     const started = Date.now();
     const deadline = setTimeout(() => {
       if (!isCurrentContentSearch(sequence)) return;
+      if (operation.scan?.books) {
+        // Settle only this batch. An RPC that arrives late cannot advance
+        // the cursor or publish into a subsequent continuation.
+        operation.scan.expired = true;
+        for (const cancel of [...operation.cancelWaiters]) cancel();
+        worker?.cancel();
+        return;
+      }
       void cancelActiveContentSearch();
       contentSearchStatus.textContent = 'חיפוש Regex הופסק לאחר 20 שניות. אפשר לצמצם את ההיקף או לפתוח את החיפוש באוצריא.';
     }, REGEX_TOTAL_BUDGET_MS);
@@ -3375,15 +3637,13 @@
       worker = createRegexSearchWorker(query, settings.regexCaseSensitive, sequence);
       await worker.ready;
       if (!isCurrentContentSearch(sequence)) return true;
-      const scanned = await runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started, operation.cardScope);
+      operation.scan ||= { settings: JSON.stringify(settings) };
+      operation.scan.expired = false;
+      const scanned = await runRegexFullScanInSelectedBooks(query, worker, settings, sequence, started,
+        operation.cardScope, operation.scan);
       if (!isCurrentContentSearch(sequence)) return true;
       if (scanned !== null) {
-        await presentLocalContentResults(scanned.found, sequence, {
-          truncated: scanned.truncated,
-          notice: scanned.truncated
-            ? `הסריקה הוגבלה ל־8 ספרים, 1 Mi תווים לספר, 2 Mi בסך הכול ו־20 שניות. ספרים שלא הושלמו לא נסרקו (${scanned.skippedBooks}); אפשר לפתוח את החיפוש באוצריא.`
-            : 'הספרים שנבחרו נסרקו במלואם לפי ביטוי Regex.'
-        });
+        await showRegexBatch(operation);
         return true;
       }
       const anchors = regexCandidateWords(query);
@@ -3426,6 +3686,11 @@
       });
     } catch (error) {
       if (!isCurrentContentSearch(sequence)) return true;
+      if (operation.scan?.expired) {
+        await showRegexBatch(operation);
+        return true;
+      }
+      if (operation.scan?.books && operation.scan.cursor < operation.scan.books.length) searchUI('scan-more').classList.remove('hidden');
       const details = String(error?.message || error);
       const message = /time budget/.test(details) ? 'הביטוי חרג ממגבלת זמן החישוב'
         : /Worker.*(?:unavailable|could not)/.test(details) ? 'חיפוש Regex אינו זמין בתצוגה זו'
@@ -3667,9 +3932,7 @@
     }
     document.getElementById('home-store-hint').textContent = t(!network
       ? 'יש לאפשר לתוסף גישה לרשת באוצריא כדי לטעון את סמלי החנות.'
-      : toolIconsUnavailable
-        ? 'סמלי החנות יוצגו אוטומטית כשיש חיבור לאינטרנט.'
-        : 'התמונות ייטענו מאתר אוצריא. ללא חיבור יוצגו סמלי ״כלים״.');
+      : 'סמלים שמורים יוצגו גם ללא חיבור ויתעדכנו כשיש תמונה חדשה.');
   }
 
   function applyHomeSettings(value) {
@@ -3979,7 +4242,7 @@
     return id !== null || Boolean(expected.bookId);
   }
 
-  async function resolveBookBatches(books, isCurrent) {
+  async function resolveBookBatches(books, isCurrent, parallel = false) {
     const unique = new Map();
     const entries = books.map(book => {
       const identity = bookResolutionIdentity(book);
@@ -3988,27 +4251,33 @@
       return unique.get(key);
     });
     const work = [...unique.values()].filter(entry => entry.identity);
-    for (let i = 0; i < work.length && isCurrent(); i += CARD_RESOLVE_BATCH_SIZE) {
-      const batch = work.slice(i, i + CARD_RESOLVE_BATCH_SIZE);
-      try {
-        const data = unwrapHostResponse(await window.Otzaria.call('library.resolveBooks', {
-          items: batch.map(item => item.identity)
-        }));
-        if (!isCurrent()) break;
-        if (!Array.isArray(data) || data.length !== batch.length) continue;
-        batch.forEach((entry, index) => {
-          if (matchesBookIdentity(entry.book, data[index])) entry.value = data[index];
-        });
-      } catch (error) {
-        if (isCurrent()) console.debug('[book-home] Book batch unavailable', error?.code);
+    let cursor = 0;
+    async function resolveBatch() {
+      while (cursor < work.length && isCurrent()) {
+        const batch = work.slice(cursor, cursor + CARD_RESOLVE_BATCH_SIZE);
+        cursor += CARD_RESOLVE_BATCH_SIZE;
+        try {
+          const data = unwrapHostResponse(await window.Otzaria.call('library.resolveBooks', {
+            items: batch.map(item => item.identity)
+          }));
+          if (!isCurrent()) break;
+          if (!Array.isArray(data) || data.length !== batch.length) continue;
+          batch.forEach((entry, index) => {
+            if (matchesBookIdentity(entry.book, data[index])) entry.value = data[index];
+          });
+        } catch (error) {
+          if (isCurrent()) console.debug('[book-home] Book batch unavailable', error?.code);
+        }
       }
     }
+    if (parallel) await Promise.all([resolveBatch(), resolveBatch()]);
+    else await resolveBatch();
     return entries.map(entry => entry.value);
   }
 
-  async function resolveCardBooksCanonical(books, { isCurrent = () => true, review = false } = {}) {
+  async function resolveCardBooksCanonical(books, { isCurrent = () => true, review = false, parallel = false } = {}) {
     const input = Array.isArray(books) ? books : [];
-    const records = await resolveBookBatches(input, isCurrent);
+    const records = await resolveBookBatches(input, isCurrent, parallel);
     const pending = new Map();
     const missing = [];
     let cursor = 0;
@@ -4226,120 +4495,276 @@
     };
   }
 
-  function makeCardsStorageEnvelope(snapshot = cards) {
+  // The bridge can round-trip a JSON object in a different field order.
+  // Revision checks must still include every field, array order and timestamp.
+  function cardStorageKey(value) {
+    return JSON.stringify(value, (_, item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+    });
+  }
+
+  // Both inputs have already passed the schema checks and normalization.
+  // Audit times can be synthesized when opening legacy cards. Deletion records,
+  // identifiers, order, books, positions, layout and visibility remain significant.
+  function sameCardContent(a, b) {
+    const content = value => JSON.stringify(value, (key, item) =>
+      key === 'createdAt' || key === 'updatedAt' ? undefined : item);
+    return content(a) === content(b);
+  }
+
+  // A missing key is safe to initialise. An unreadable key may be the only
+  // copy of a newer revision, so it must never trigger repair or a save.
+  function readCardCopy(raw, source) {
+    if (raw == null) return { source, key: null };
+    try {
+      const value = source === 'local' ? JSON.parse(raw) : raw;
+      const data = value && Object.hasOwn(value, 'value') ? value.value : value;
+      if (source === 'sdk' && data == null) return { source, key: null };
+      const candidate = parseCardsStorageCandidate(data, source);
+      if (!candidate || !Number.isInteger(candidate.schemaVersion) || candidate.schemaVersion < 0) throw Error();
+      if (candidate.schemaVersion > CARDS_SCHEMA_VERSION) return { source, problem: 'future' };
+      if (data.updatedAt != null && !Number.isFinite(Date.parse(data.updatedAt))) throw Error();
+      const trash = data.trash ?? [];
+      if (!Array.isArray(trash) || (candidate.schemaVersion === 3 && !Array.isArray(data.trash))) throw Error();
+      const clean = (item) => {
+        const { card, invalidBooks, truncatedBooks } = sanitizeCardWithDiagnostics(item);
+        if (!card || invalidBooks || truncatedBooks || !Array.isArray(item.books) ||
+            (item.layoutRules != null && (!Array.isArray(item.layoutRules) ||
+              item.layoutRules.length !== card.layoutRules.length)) ||
+            item.books.some(book => book.positions != null && (!Array.isArray(book.positions) ||
+              book.positions.some(p => !Number.isSafeInteger(p?.index) || p.index < 0)))) throw Error();
+        if (cardLayoutProblem(card.layoutRules, card.books) ||
+            (candidate.schemaVersion >= 3 && (!item.id || typeof item.id !== 'string' ||
+             !['ask','skip','move','reopen'].includes(item.conflictDefault) ||
+             item.books.some(book => !['fixed','last'].includes(book.positionMode))))) throw Error();
+        return card;
+      };
+      const active = candidate.cards.map(clean);
+      const removed = trash.map(entry => {
+        if (typeof entry?.id !== 'string' || !entry.id || !Number.isFinite(Date.parse(entry.deletedAt)) ||
+            !Number.isSafeInteger(entry.index) || entry.index < 0) throw Error();
+        return { id: entry.id, deletedAt: entry.deletedAt, index: entry.index, card: clean(entry.card) };
+      });
+      for (const list of [active, removed]) {
+        if (new Set(list.map(item => item.id)).size !== list.length) throw Error();
+      }
+      return { ...candidate, key: cardStorageKey(data), state: { cards: active, trash: removed } };
+    } catch {
+      return { source, problem: 'corrupt' };
+    }
+  }
+
+  async function readCardPair() {
+    let sdk, local, raw;
+    try {
+      const response = await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY });
+      sdk = readCardCopy(unwrapHostResponse(response), 'sdk');
+    } catch { sdk = { problem: 'failed' }; }
+    try {
+      raw = localStorage.getItem(CARDS_STORAGE_KEY);
+      local = readCardCopy(raw, 'local');
+    } catch { local = { problem: 'failed' }; }
+    const baseline = cardBaseline?.problem ? null : cardBaseline;
+    // Older local mirrors are normal in isolated WebViews. Keep the primary's
+    // clock separate from the maximum timestamp used for the next write.
+    const missing = baseline?.sdkKey ? !sdk.key : baseline?.localKey && !local.key && !sdk.key;
+    const backwards = sdk.state && baseline?.sdkKey && sdk.updatedAt < baseline.sdkUpdatedAt &&
+      !sameCardContent(sdk.state, baseline.state);
+    const matches = sdk.state && local.state &&
+      (sdk.key === local.key || sameCardContent(sdk.state, local.state));
+    const divergent = sdk.state && local.state && local.updatedAt >= sdk.updatedAt && !matches;
+    const selected = !sdk.state || (!matches && local.updatedAt > sdk.updatedAt) ? local : sdk;
+    const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code) ||
+      (missing || backwards || divergent ? 'conflict' : null);
     return {
-      schemaVersion: CARDS_SCHEMA_VERSION,
-      updatedAt: new Date().toISOString(),
-      cards: snapshot
+      problem, raw, sdkKey: sdk.key, localKey: local.key, source: selected.source,
+      sdkUpdatedAt: sdk.updatedAt, updatedAt: Math.max(sdk.updatedAt || 0, local.updatedAt || 0),
+      state: selected.state || { cards: [], trash: [] }, localMatchesSdk: !!matches,
+      recovery: divergent && (!backwards || sameCardContent(local.state, baseline.state))
+        ? { sdkKey: sdk.key, localKey: local.key, sdk: sdk.state, local: local.state } : null
     };
+  }
+
+  async function readCardCopies() {
+    // The SDK reply and the synchronous mirror read can straddle a save.
+    // Only retry ambiguous reads. Never repair storage during a read.
+    let pair = await readCardPair();
+    if (pair.problem === 'conflict') {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      pair = await readCardPair();
+    }
+    return pair;
+  }
+
+  function showCardReadWarning(problem, recovery = null) {
+    const review = document.getElementById('review-card-copies');
+    review.classList.toggle('hidden', !recovery);
+    review.onclick = recovery ? () => reviewCardCopies(recovery) : null;
+    const warning = document.getElementById('card-read-warning');
+    warning.classList.toggle('hidden', !problem);
+    warning.querySelector('span').textContent = t({
+      future: 'נתוני הכרטיסים נוצרו בגרסה חדשה יותר. יש לעדכן את התוסף כדי למנוע פגיעה בנתונים.',
+      corrupt: 'עותק כרטיסים פגום. המידע חלקי והשמירה נעולה.',
+      conflict: recovery ? 'נמצאו שתי גרסאות שונות של הכרטיסים. אפשר לבדוק ולשלב אותן.'
+        : 'לא ניתן לאמת את העותק האחרון של הכרטיסים. יש לנסות שוב לפני שמירה או ייצוא.',
+      failed: 'קריאת הכרטיסים נכשלה. המידע עשוי להיות חלקי והשמירה נעולה.',
+      stale: 'הכרטיסים השתנו בדף בית אחר. יש לרענן לפני השמירה.',
+      backup: 'הכרטיסים נשמרו באוצריא. הגיבוי המקומי נכשל.'
+    }[problem] || '');
   }
 
   async function loadCards() {
-    const candidates = [];
-    let sdkReadFailed = false;
-    let localReadFailed = false;
+    const generation = ++cardLoadGeneration;
+    const revision = cardsSaveRevision;
+    const result = await readCardCopies();
+    if (generation !== cardLoadGeneration || revision !== cardsSaveRevision || activeCardsSave) return;
+    applyCardCopies(result);
+  }
 
-    try {
-      const response = await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY });
-      const candidate = parseCardsStorageCandidate(unwrapHostResponse(response), 'sdk');
-      if (candidate) candidates.push(candidate);
-    } catch (error) {
-      sdkReadFailed = true;
-      console.warn('[home-page] Primary card storage could not be read', error);
+  function applyCardCopies(result) {
+    // A temporary failure must not erase the last known primary revision.
+    const trusted = cardBaseline && !cardBaseline.problem;
+    if (!result.problem || !trusted) cardBaseline = result;
+    loadedCardsLocalSnapshot = result.raw;
+    cardsFutureStorageBlocked = result.problem === 'future';
+    cardsDataQuarantined = !!result.problem;
+    if (!result.problem || !trusted) {
+      ({ cards, trash: cardTrash } = cloneData(result.state));
     }
-
-    try {
-      const raw = localStorage.getItem(CARDS_STORAGE_KEY);
-      loadedCardsLocalSnapshot = raw;
-      if (raw != null) {
-        const candidate = parseCardsStorageCandidate(JSON.parse(raw), 'local');
-        if (candidate) candidates.push(candidate);
-      }
-    } catch (error) {
-      localReadFailed = true;
-      console.warn('[home-page] Local card backup is corrupt or unavailable', error);
-    }
-
-    if (candidates.some((candidate) => candidate.schemaVersion > CARDS_SCHEMA_VERSION)) {
-      cardsFutureStorageBlocked = true;
-      cards = [];
-      cardsStatus.textContent = 'נתוני הכרטיסים נוצרו בגרסה חדשה יותר. יש לעדכן את התוסף כדי למנוע פגיעה בנתונים.';
-      renderCards();
-      return;
-    }
-
-    candidates.sort((left, right) =>
-      right.updatedAt - left.updatedAt || (left.source === 'sdk' ? -1 : 1)
-    );
-    const selected = candidates[0] || {
-      source: 'empty',
-      cards: [],
-      schemaVersion: CARDS_SCHEMA_VERSION,
-      updatedAt: 0
-    };
-
-    cardsFutureStorageBlocked = false;
-    const cardDiagnostics = selected.cards.map(sanitizeCardWithDiagnostics);
-    const invalidCardCount = cardDiagnostics.filter((item) => !item.card).length;
-    const invalidBookCount = cardDiagnostics.reduce((sum, item) => sum + item.invalidBooks + item.truncatedBooks, 0);
-    cardsDataQuarantined = invalidCardCount > 0 || invalidBookCount > 0;
-    cards = cardDiagnostics.map((item) => item.card).filter(Boolean);
+    showCardReadWarning(result.problem, result.recovery);
     renderCards();
-    if (cardsDataQuarantined) {
-      const quarantineSnapshot = {
-        schemaVersion: selected.schemaVersion,
-        source: selected.source,
-        capturedAt: new Date().toISOString(),
-        cards: selected.cards
+  }
+
+  function staleCardsError() {
+    return Object.assign(new Error(t('הכרטיסים השתנו בדף בית אחר. הטיוטה נשארה בעורך.')),
+      { code: 'CARD_SAVE_STALE_INSTANCE' });
+  }
+
+  function mergeCardAdditions(base, latest, proposed) {
+    // Never merge changes to existing items, reordering, or bin operations.
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    for (const state of [latest, proposed]) {
+      if (!same(state.trash, base.trash) || !same(state.cards.slice(0, base.cards.length), base.cards)) {
+        throw staleCardsError();
+      }
+    }
+    const ids = new Map(latest.cards.map(card => [card.id, card]));
+    for (const card of proposed.cards.slice(base.cards.length)) {
+      if (ids.has(card.id) && !same(ids.get(card.id), card)) throw staleCardsError();
+      ids.set(card.id, card);
+    }
+    return { cards: [...ids.values()], trash: latest.trash };
+  }
+
+  // Each isolated WebView has separate Web Locks and local storage. Register a
+  // unique claim in the plugin's shared SDK namespace before the final read.
+  // Only a sole claimant can enter. A later arrival must withdraw even if its
+  // key sorts first, since the other writer may already be inside.
+  async function withCardWriteClaim(persist) {
+    const prefix = CARDS_STORAGE_KEY + ':writer:';
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const call = async (method, args) => unwrapHostResponse(await window.Otzaria.call(method, args));
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const started = Date.now();
+      const random = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+      const key = prefix + started + ':' + random;
+      const checkDeadline = () => {
+        const age = Date.now() - started;
+        if (age < 0 || age > 30000) throw staleCardsError();
       };
       try {
-        if (localStorage.getItem(CARDS_QUARANTINE_KEY) == null) {
-          localStorage.setItem(CARDS_QUARANTINE_KEY, JSON.stringify(quarantineSnapshot));
+        if (await call('storage.set', { key, value: true }) !== true) throw staleCardsError();
+        for (let spin = 0; spin < 4; spin++) {
+          const keys = await call('storage.list', {});
+          if (!Array.isArray(keys) || !keys.includes(key)) throw staleCardsError();
+          const writers = keys.filter(k => typeof k === 'string' && k.startsWith(prefix)).sort();
+          checkDeadline();
+          if (writers.length === 1) return await persist(checkDeadline);
+          // Recover abandoned claims after a crash. Never delete a live
+          // writer's key or touch any key outside this private namespace.
+          for (const other of writers) {
+            const match = /^(\d{13}):[a-f0-9]{32}$/.exec(other.slice(prefix.length));
+            if (match && Date.now() - Number(match[1]) > 120000) await call('storage.remove', { key: other });
+          }
+          if (writers[0] !== key) break;
+          await pause(20);
         }
-      } catch (error) {
-        logCardEvent('warn', 'storage.quarantineBackupFailed', hostErrorDetails(error));
+      } finally {
+        // A cleanup error must not turn a confirmed save into a failed one.
+        try { await call('storage.remove', { key }); } catch { /* expires after a crash */ }
       }
-      cardsStatus.textContent = `נטענו הנתונים התקינים; ${invalidCardCount + invalidBookCount} פריטים פגומים גובו ולא נכתבו אוטומטית מחדש.`;
-      logCardEvent('warn', 'storage.quarantine', { invalidCardCount, invalidBookCount, source: selected.source });
+      await pause(35 * (attempt + 1));
     }
+    throw staleCardsError();
+  }
 
-    if (!candidates.length) {
-      if (sdkReadFailed && localReadFailed) {
-        cardsStatus.textContent = 'לא ניתן לטעון כעת את הכרטיסים.';
-      }
-      return;
-    }
-
-    const sanitizedChanged = JSON.stringify(cards) !== JSON.stringify(selected.cards);
-    const storesDiffer = candidates.length > 1 && candidates.some((candidate) =>
-      candidate.updatedAt !== selected.updatedAt ||
-      JSON.stringify(candidate.cards) !== JSON.stringify(selected.cards)
-    );
-    const needsRepair = sanitizedChanged || storesDiffer || sdkReadFailed || localReadFailed ||
-      candidates.length < 2 || selected.schemaVersion !== CARDS_SCHEMA_VERSION;
-
-    if (needsRepair && !cardsDataQuarantined) {
-      try {
-        const repairResult = await saveCards();
-        if (sdkReadFailed || localReadFailed || storesDiffer) {
-          cardsStatus.textContent = repairResult.sdkSaved && repairResult.localSaved
-            ? 'הכרטיסים שוחזרו מהעותק התקין וסונכרנו מחדש.'
-            : 'הכרטיסים נטענו מהעותק התקין; אחד ממקומות השמירה עדיין אינו זמין.';
-        }
-      } catch (error) {
-        console.warn('[home-page] Card storage repair could not be completed', error);
-      }
+  function checkCardRecovery(expected, current) {
+    if (!current.recovery || expected.sdkKey !== current.sdkKey || expected.localKey !== current.localKey) {
+      throw staleCardsError();
     }
   }
 
-  function saveCards() {
+  async function persistCardState(state, entry, checkDeadline) {
+    const current = await readCardCopies();
+    if (entry.recovery) checkCardRecovery(entry.recovery, current);
+    else if (!cardBaseline || current.problem || cardBaseline.problem) {
+      cardsDataQuarantined = true;
+      showCardReadWarning(current.problem || cardBaseline?.problem || 'failed', current.recovery);
+      throw staleCardsError();
+    }
+    const mirrorChanged = current.localKey !== cardBaseline.localKey && !current.localMatchesSdk;
+    const changed = !entry.recovery && (mirrorChanged ||
+      (current.sdkKey !== cardBaseline.sdkKey && !sameCardContent(current.state, cardBaseline.state)));
+    // A changed copy that disappeared, or a local-only change without a
+    // corresponding primary, is ambiguous. Keep the draft for review.
+    if (changed) {
+      if (current.source !== 'sdk' || !current.sdkKey || current.sdkKey === cardBaseline.sdkKey ||
+          mirrorChanged) throw staleCardsError();
+      if (pendingCardsSave) throw staleCardsError();
+      entry.merged = true;
+      state = mergeCardAdditions(cardBaseline.state, current.state, state);
+    }
+    const envelope = { schemaVersion: CARDS_SCHEMA_VERSION,
+      updatedAt: new Date(Math.max(Date.now(), current.updatedAt + 1)).toISOString(), ...state };
+    const serialized = cardStorageKey(envelope);
+    checkDeadline();
+    const response = await window.Otzaria.call('storage.set', { key: CARDS_STORAGE_KEY, value: envelope });
+    if (unwrapHostResponse(response) !== true) throw new Error('Card storage was not acknowledged');
+    const verified = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY }));
+    if (cardStorageKey(verified?.value ?? verified) !== serialized) throw staleCardsError();
+    checkDeadline();
+    let localSaved = false;
+    try {
+      if (localStorage.getItem(CARDS_STORAGE_KEY) === current.raw) {
+        localStorage.setItem(CARDS_STORAGE_KEY, serialized);
+        localSaved = true;
+      }
+    } catch { /* The primary acknowledged this revision. Keep its receipt. */ }
+    loadedCardsLocalSnapshot = localSaved ? serialized : current.raw;
+    cardBaseline = { sdkKey: serialized, localKey: localSaved ? serialized : current.localKey,
+      sdkUpdatedAt: Date.parse(envelope.updatedAt), updatedAt: Date.parse(envelope.updatedAt), state };
+    if (entry.recovery) cardsDataQuarantined = false;
+    showCardReadWarning(localSaved ? '' : 'backup');
+    if (entry.publish || changed) {
+      ({ cards, trash: cardTrash } = cloneData(state));
+      renderCards();
+    }
+    return { sdkSaved: true, localSaved, revision: entry.revision };
+  }
+
+  function saveCards(nextState = null, recovery = null) {
     if (cardsFutureStorageBlocked) {
       return Promise.reject(new Error('Card storage write blocked: newer schema detected'));
     }
     // Capture now, never after waiting for an earlier SDK acknowledgement.
     // Identical requests share a receipt. A third distinct explicit save is
     // rejected instead of discarding a state somebody is waiting to persist.
-    const serialized = JSON.stringify(cards);
+    if (!cardBaseline || (recovery ? !cardsDataQuarantined : cardsDataQuarantined)) return Promise.reject(staleCardsError());
+    if ((nextState && activeCardsSave) || activeCardsSave?.publish || activeCardsSave?.merged) {
+      return Promise.reject(Object.assign(new Error(t('שמירה קודמת עדיין מתבצעת. יש להמתין ולנסות שוב.')), { code: 'CARD_SAVE_BUSY' }));
+    }
+    const serialized = JSON.stringify(nextState || { cards, trash: cardTrash });
     if (pendingCardsSave?.serialized === serialized) return pendingCardsSave.promise;
     if (!pendingCardsSave && activeCardsSave?.serialized === serialized) return activeCardsSave.promise;
     if (pendingCardsSave) {
@@ -4348,7 +4773,7 @@
       error.rollbackAllowed = true;
       return Promise.reject(error);
     }
-    const entry = { serialized, revision: ++cardsSaveRevision };
+    const entry = { serialized, recovery, publish: !!nextState, revision: ++cardsSaveRevision };
     entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
     if (activeCardsSave) pendingCardsSave = entry;
     else void writeCardsSnapshot(entry);
@@ -4358,53 +4783,25 @@
   async function writeCardsSnapshot(entry) {
     activeCardsSave = entry;
     const persist = async () => {
-      // Shared local storage is the synchronous cross-instance revision guard.
-      // Do not overwrite a more recent snapshot from another home tab.
-      let latestLocalSnapshot;
-      try { latestLocalSnapshot = localStorage.getItem(CARDS_STORAGE_KEY); }
-      catch (_) { latestLocalSnapshot = undefined; }
-      if (latestLocalSnapshot !== undefined && latestLocalSnapshot !== loadedCardsLocalSnapshot) {
-        const error = new Error('הכרטיסים השתנו בדף בית אחר. יש לפתוח מחדש את דף הבית לפני השמירה.');
-        error.code = 'CARD_SAVE_STALE_INSTANCE';
-        throw error;
+      // Fail before publishing any claim if either copy is unreadable.
+      const initial = await readCardCopies();
+      if (entry.recovery) checkCardRecovery(entry.recovery, initial);
+      else if (initial.problem) {
+        cardsDataQuarantined = true;
+        showCardReadWarning(initial.problem, initial.recovery);
+        throw staleCardsError();
       }
-      const envelope = makeCardsStorageEnvelope(JSON.parse(entry.serialized));
-      let localError = null;
-      let sdkError = null;
-
-      try {
-        const serialized = JSON.stringify(envelope);
-        localStorage.setItem(CARDS_STORAGE_KEY, serialized);
-        loadedCardsLocalSnapshot = serialized;
-      } catch (error) {
-        localError = error;
-        console.warn('[home-page] Local card backup failed', error);
-      }
-
-      try {
-        const response = await window.Otzaria.call('storage.set', {
-          key: CARDS_STORAGE_KEY,
-          value: envelope
-        });
-        if (unwrapHostResponse(response) === false) throw new Error('Card storage was refused');
-      } catch (error) {
-        sdkError = error;
-        console.warn('[home-page] Primary card storage failed', error);
-      }
-
-      if (sdkError && localError) {
-        throw new Error('Card save failed in both primary and local storage');
-      }
-      return { sdkSaved: !sdkError, localSaved: !localError, revision: entry.revision };
+      return withCardWriteClaim(check => persistCardState(JSON.parse(entry.serialized), entry, check));
     };
     try {
       // Serialize the revision check and the complete dual-store write on
-      // WebViews sharing an origin. Opaque origins retain the snapshot guard.
+      // WebViews sharing an origin. The SDK claim covers isolated origins too.
       const locks = window.isSecureContext && window.origin !== 'null' && window.navigator?.locks;
       entry.resolve(await (locks ? locks.request(CARDS_STORAGE_KEY, persist) : persist()));
     } catch (error) {
       // A failed older write must not roll back newer edits held by the next
       // snapshot. Callers retain their draft and can explicitly retry.
+      if (error.code === 'CARD_SAVE_STALE_INSTANCE' && !cardsDataQuarantined) showCardReadWarning('stale');
       error.rollbackAllowed = entry.revision === cardsSaveRevision;
       entry.reject(error);
     } finally {
@@ -4421,10 +4818,10 @@
     ).filter((letters) => letters.length);
   }
 
-  function cardInitial(name) {
+  function cardInitial(name, counts) {
     const words = cardNameWords(name);
     const firstLetter = words[0]?.[0] || 'כ';
-    const hasFirstLetterCollision = cards.filter((card) =>
+    const hasFirstLetterCollision = counts ? counts.get(firstLetter) > 1 : cards.filter((card) =>
       (cardNameWords(card.name)[0]?.[0] || 'כ') === firstLetter
     ).length > 1;
     if (!hasFirstLetterCollision) return firstLetter;
@@ -4432,15 +4829,15 @@
     return `${firstLetter}${words[0]?.[1] || ''}`;
   }
 
-  function createCardIcon(name) {
+  function createCardIcon(name, counts) {
     const icon = cardShortcutIconTemplate.content.firstElementChild.cloneNode(true);
-    const initials = cardInitial(name);
+    const initials = cardInitial(name, counts);
     icon.querySelector('.card-initials').textContent = initials;
     if (Array.from(initials).length > 1) icon.classList.add('card-shortcut-icon--pair');
     return icon;
   }
 
-  function createCardShortcut(card) {
+  function createCardShortcut(card, counts) {
     const wrapper = document.createElement('div');
     const button = document.createElement('button');
     const more = document.createElement('button');
@@ -4453,7 +4850,7 @@
     name.className = 'card-shortcut-name';
     name.setAttribute('data-i18n-skip', 'true');
     name.textContent = card.name;
-    button.append(createCardIcon(card.name), name);
+    button.append(createCardIcon(card.name, counts), name);
     more.type = 'button';
     more.className = 'card-more';
     more.textContent = '⋮';
@@ -4465,6 +4862,7 @@
     button.addEventListener('click', (event) => {
       if (event.detail > 1) return;
       clearTimeout(openTimer);
+      if (event.detail === 0) { void openCard(card, button); return; }
       openTimer = setTimeout(() => { void openCard(card, button); }, 220);
     });
     button.addEventListener('dblclick', (event) => {
@@ -4488,14 +4886,27 @@
     const hasHiddenCards = cards.some((card) => card.hiddenFromHome === true);
     showHiddenCardMenuItem.classList.toggle('hidden', !hasHiddenCards);
     showHiddenCardMenuItem.disabled = !hasHiddenCards;
+    const restore = document.getElementById('restore-card');
+    const focused = document.activeElement === restore;
+    restore.disabled = cardsDataQuarantined || !cardTrash.length;
+    restore.classList.toggle('hidden', restore.disabled);
+    if (focused && restore.disabled) focusFirstAddCardMenuItem();
+    if (!cardTrash.some(entry => entry.id === undoCardId)) undoCard.classList.add('hidden');
+    addCardMenu.querySelector('[data-card-action="backup"]').disabled = cardsDataQuarantined;
   }
 
   function renderCards() {
-    cardShortcuts.replaceChildren();
+    // Keep the + trigger and its currently focused menu item attached.
+    for (const child of [...cardShortcuts.children]) if (child !== addCardWrap) child.remove();
     const fragment = document.createDocumentFragment();
     const visibleCards = cards.filter((card) => card.hiddenFromHome !== true);
-    visibleCards.forEach((card) => fragment.append(createCardShortcut(card)));
-    cardShortcuts.append(fragment, addCardWrap);
+    const counts = new Map();
+    for (const card of cards) {
+      const letter = cardNameWords(card.name)[0]?.[0] || 'כ';
+      counts.set(letter, (counts.get(letter) || 0) + 1);
+    }
+    visibleCards.forEach((card) => fragment.append(createCardShortcut(card, counts)));
+    cardShortcuts.insertBefore(fragment, addCardWrap);
     addCardButton.disabled = cardsFutureStorageBlocked;
     addCardButton.title = cardsFutureStorageBlocked
       ? 'הוספת כרטיסים חסומה עד לעדכון התוסף, כדי לא לפגוע בנתונים מגרסה חדשה יותר.'
@@ -5847,6 +6258,7 @@
     // comparison. Neither path clones the book array again.
     return cloneData({
       draftId: currentCardDraftId,
+      original: editorOriginalCard,
       cardId: editingCardId,
       books: editingCardBooks,
       name: cardName.value,
@@ -5967,6 +6379,8 @@
     cardEditorBaselineSignature = null;
     currentCardDraftId = draft.draftId || `new:${makeCardId()}`;
     editingCardId = draft.cardId || null;
+    editorOriginalCard = draft.original ?? null;
+    document.getElementById('card-conflict').classList.add('hidden');
     editingCardBooks = (draft.books || []).map(sanitizeCardBook).filter(Boolean);
     cardName.value = String(draft.name || '');
     cardConflictDefault.value = ['ask', 'skip', 'move', 'reopen'].includes(draft.conflictDefault)
@@ -6003,6 +6417,8 @@
     cancelEditorBackgroundWork();
     cardEditorBaselineSignature = null;
     editingCardId = card?.id || null;
+    editorOriginalCard = card ? JSON.stringify(card) : null;
+    document.getElementById('card-conflict').classList.add('hidden');
     currentCardDraftId = editingCardId ? `card:${editingCardId}` : `new:${makeCardId()}`;
     editingCardBooks = (card?.books || initialBooks).map(sanitizeCardBook).filter(Boolean);
     cardEditorTitle.textContent = card ? 'עריכת כרטיס' : 'כרטיס חדש';
@@ -6093,6 +6509,15 @@
   }
 
   function addToolbarBookToEditor(book) {
+    if (Array.isArray(book)) {
+      const plan = planCollectedBooks(editingCardBooks, book);
+      if (!plan) { setCardStatus(t('הבחירה הגיעה למגבלת הכרטיס.'), true); return false; }
+      editingCardBooks = plan.books;
+      renderEditorBooks();
+      persistCardEditorRecovery();
+      setCardStatus(t('מקורות חדשים בעורך') + ' ' + plan.added + ' · ' + t('הכרטיס ישתנה רק לאחר לחיצה על שמור.'));
+      return true;
+    }
     const normalized = sanitizeCardBook(book);
     if (!normalized) return false;
 
@@ -6155,6 +6580,7 @@
         id: currentDraft.draftId,
         cardId: currentDraft.cardId,
         name: String(currentDraft.name || '').trim() || 'כרטיס חדש ללא שם',
+        books: currentDraft.books,
         badge: 'נמצא בעריכה'
       });
       if (currentDraft.cardId) representedCardIds.add(currentDraft.cardId);
@@ -6167,6 +6593,7 @@
         id: draft.draftId,
         cardId: draft.cardId,
         name: String(draft.name || '').trim() || 'כרטיס חדש ללא שם',
+        books: draft.books,
         badge: 'טיוטה מושהית'
       });
       if (draft.cardId) representedCardIds.add(draft.cardId);
@@ -6179,6 +6606,7 @@
           id: card.id,
           cardId: card.id,
           name: card.name,
+          books: card.books,
           badge: ''
         });
       }
@@ -6189,7 +6617,9 @@
 
   function renderToolbarCardChoices() {
     const query = normalizeToolbarCardQuery(toolbarCardSearch.value);
-    const matches = toolbarCardChoices().filter((choice) =>
+    const choices = toolbarCardChoices();
+    const duplicates = duplicateNames(choices);
+    const matches = choices.filter((choice) =>
       !query || normalizeToolbarCardQuery(choice.name).includes(query)
     );
 
@@ -6205,7 +6635,13 @@
       button.dataset.choiceId = choice.id;
       if (choice.cardId) button.dataset.cardId = choice.cardId;
 
-      title.textContent = choice.name;
+      title.dataset.i18nSkip = 'true';
+      title.textContent = duplicates.has(choice.name) ? cardDetail(choice) : choice.name;
+      if (Array.isArray(pendingToolbarBook)) {
+        const plan = planCollectedBooks(choice.books, pendingToolbarBook);
+        title.textContent += ' · ' + (plan ? t('תוספות') + ' ' + plan.added : t('הבחירה הגיעה למגבלת הכרטיס.'));
+        button.disabled = !plan || !plan.added;
+      }
       button.append(title);
 
       if (choice.badge) {
@@ -6232,8 +6668,10 @@
 
   function openToolbarCardPicker(book) {
     pendingToolbarBook = book;
-    toolbarBookDetails.textContent =
-      `הספר „${book.title}” במיקום ${toolbarBookLocationText(book)} יתווסף לעורך בלבד. ` +
+    toolbarBookDetails.textContent = Array.isArray(book)
+      ? book.map(item => item.title + ' · ' + toolbarBookLocationText(item)).join('\n') +
+        '\n' + t('הכרטיס ישתנה רק לאחר לחיצה על שמור.')
+      : `הספר „${book.title}” במיקום ${toolbarBookLocationText(book)} יתווסף לעורך בלבד. ` +
       'הכרטיס ישתנה רק לאחר לחיצה על שמור.';
     toolbarCardSearch.value = '';
     activeToolbarCardIndex = -1;
@@ -6289,6 +6727,13 @@
       if (!stashCurrentCardDraft()) return;
       cardEditor.close();
     }
+    if (Array.isArray(book)) {
+      const plan = planCollectedBooks([], book);
+      if (!plan || !openCardEditor(null, plan.books)) return;
+      establishCardEditorBaseline({ dirty:true });
+      setCardStatus(t('מקורות חדשים בעורך') + ' ' + plan.added);
+      return;
+    }
     if (!openCardEditor(null, [book])) return;
     establishCardEditorBaseline({ dirty:true });
     setCardStatus(
@@ -6303,7 +6748,7 @@
     ]);
 
     if (!supportedItems.has(payload?.itemId)) return;
-    if (toolbarActionInProgress) return;
+    if (toolbarActionInProgress || (cardEditor.open && document.getElementById('saveGroupButton').disabled)) return;
 
     toolbarActionInProgress = true;
     try {
@@ -6481,8 +6926,8 @@
     const resumeEditor = cardEditor.open;
     if (resumeEditor) cardEditor.close();
     cardEmptyMessage.textContent =
-      `הכרטיס “${card.name}” נשאר ללא ספרים או מבואות. ` +
-      'אפשר למחוק אותו, או להמשיך בעריכה ולהוסיף לו תוכן.';
+      (window.HomeI18n?.language === 'en' ? `“${card.name}” has no books or entries. ` : `הכרטיס “${card.name}” נשאר ללא ספרים או מבואות. `) +
+      t('אפשר להעביר את הכרטיס לסל המחזור או להמשיך בעריכה.');
 
     return new Promise((resolve) => {
       const finish = (result) => {
@@ -6490,7 +6935,7 @@
         cardEmptyDelete.removeEventListener('click', deleteEmpty);
         cardEmptyDialog.removeEventListener('cancel', cancel);
         if (cardEmptyDialog.open) cardEmptyDialog.close();
-        if (result === 'continue' && resumeEditor && !cardEditor.open) cardEditor.showModal();
+        if (resumeEditor && !cardEditor.open) cardEditor.showModal();
         resolve(result);
       };
       const continueEditing = () => finish('continue');
@@ -6948,13 +7393,17 @@
     let completed = 0;
     const layoutFailures = [];
     const missingHistory = [];
+    const start = Date.now();
+    let openingStarted;
     try {
       // Opening is read-only with respect to saved cards. Canonical identities
       // are a per-job snapshot; explicit Repair is the only migration action.
       const generation = runtimeGeneration;
       const currentJob = () => generation === runtimeGeneration && runtimeBackgroundActive();
-      const books = await resolveCardBooksCanonical(cloneData(card.books), {isCurrent:currentJob});
+      const books = await resolveCardBooksCanonical(cloneData(card.books), {isCurrent:currentJob, parallel:true});
       if (!currentJob()) return;
+      const resolvedAt = Date.now();
+      window.HomeDiagnostics?.sample('card.resolve', resolvedAt - start);
       const rules = sanitizeCardLayoutRules(card.layoutRules, books.length);
       const problem = cardLayoutProblem(rules, books);
       if (problem) throw new Error(problem);
@@ -7009,6 +7458,8 @@
       const units = cardOpeningUnits(plans, rules, books);
       pendingCardOpenResume = { cardId: openId, cardName: card.name, startedAt: Date.now() };
       logCardEvent('info', 'start', { cardId: openId, entryCount: entries.length, unitCount: units.length });
+      openingStarted = Date.now();
+      window.HomeDiagnostics?.sample('card.prepare', openingStarted - resolvedAt);
       const receipts = [];
       for (const unit of units) {
         if (unit.side) {
@@ -7063,6 +7514,7 @@
       logCardEvent('error', 'fatal', { cardId: openId, completed, ...details });
     } finally {
       pendingCardOpenResume = null;
+      if (openingStarted != null) window.HomeDiagnostics?.sample('card.open', Date.now() - openingStarted);
       activeCardOpenIds.delete(openId);
       if (button) {
         button.disabled = false;
@@ -7291,13 +7743,9 @@
 
   async function confirmCardDeletion(card) {
     if (!card) return false;
-    const title = window.HomeI18n?.language === 'en' ? 'Delete card' : 'מחיקת כרטיס';
-    const content = window.HomeI18n?.language === 'en'
-      ? `Delete card “${card.name}”?`
-      : `למחוק את הכרטיס „${card.name}”?`;
-    const subtitle = window.HomeI18n?.language === 'en'
-      ? 'This action cannot be undone.'
-      : 'לא ניתן לבטל פעולה זו לאחר המחיקה.';
+    const title = t('העברה לסל המחזור');
+    const content = t('להעביר את הכרטיס לסל המחזור?') + ' ' + card.name;
+    const subtitle = t('אפשר לשחזר דרך הפלוס של הכרטיסים שלי.');
 
     // Prefer Otzaria's native warning dialog. Keep the in-plugin dialog as a
     // defensive fallback if ui.feedback was revoked or the host rejects it.
@@ -7346,21 +7794,269 @@
     });
   }
 
+  const cardManager = document.getElementById('card-manager');
+  const managerList = document.getElementById('card-manager-list');
+  const managerMessage = document.getElementById('card-manager-message');
+  const managerAccept = document.getElementById('card-manager-accept');
+  const managerExtra = document.getElementById('card-manager-extra');
+  const managerCancel = document.getElementById('card-manager-cancel');
+  const undoCard = document.getElementById('undo-card');
+  let undoCardTimer;
+  let undoCardId;
+
+  function closeCardManager() {
+    if (cardManager.open) cardManager.close();
+    addCardButton.focus();
+  }
+
+  function showCardManager(title, accept, extra, onAccept, onExtra) {
+    managerList.replaceChildren();
+    document.getElementById('card-manager-title').textContent = t(title);
+    managerMessage.textContent = '';
+    managerAccept.textContent = t(accept);
+    managerExtra.textContent = t(extra);
+    managerExtra.classList.toggle('hidden', !extra);
+    managerExtra.classList.toggle('danger', extra === 'ריקון סל המחזור');
+    managerCancel.onclick = closeCardManager;
+    const run = async (action) => {
+      if (cardManager.hasAttribute('aria-busy')) return;
+      cardManager.setAttribute('aria-busy', 'true');
+      for (const button of [managerAccept, managerExtra, managerCancel]) button.disabled = true;
+      try { await action(); }
+      catch (error) {
+        if (error.code === 'CARD_SAVE_STALE_INSTANCE') {
+          await (cardsLoadPromise = loadCards());
+          closeCardManager();
+          cardsStatus.textContent = t('הכרטיסים השתנו. הרשימה רועננה, יש לבדוק שוב.');
+        } else {
+          managerMessage.textContent = t('הפעולה נכשלה. יש לבדוק את הקובץ ואת הרשאות השמירה ולנסות שוב.');
+        }
+      } finally {
+        cardManager.removeAttribute('aria-busy');
+        for (const button of [managerAccept, managerExtra, managerCancel]) button.disabled = false;
+      }
+    };
+    managerAccept.onclick = () => run(onAccept);
+    managerExtra.onclick = () => run(onExtra);
+    if (!cardManager.open) cardManager.showModal();
+    managerCancel.focus();
+  }
+
+  cardManager.addEventListener('cancel', event => {
+    event.preventDefault();
+    if (!cardManager.hasAttribute('aria-busy')) closeCardManager();
+  });
+
+  function cardDetail(card) {
+    return [card.name, t('ספרים') + ' ' + card.books.length, card.books[0]?.title].filter(Boolean).join(' · ');
+  }
+
+  function copyCard(card) {
+    return { ...card, id: makeCardId(), name: card.name.slice(0, 68) + ' (' + t('עותק') + ')' };
+  }
+
+  async function restoreRemovedCard(id, asCopy = false) {
+    const entry = cardTrash.find(item => item.id === id);
+    if (!entry) throw staleCardsError();
+    if (!asCopy && cards.some(card => card.id === entry.card.id)) {
+      showCardManager('כרטיס עם מזהה זה כבר קיים', 'שחזר כעותק', '',
+        () => restoreRemovedCard(id, true));
+      managerList.textContent = cardDetail(entry.card);
+      return;
+    }
+    const active = [...cards];
+    active.splice(Math.min(entry.index, active.length), 0, asCopy ? copyCard(entry.card) : entry.card);
+    await saveCards({ cards: active, trash: cardTrash.filter(item => item.id !== id) });
+    cardsStatus.textContent = t(entry.card.hiddenFromHome ? 'הכרטיס שוחזר ככרטיס מוסתר.' : 'הכרטיס שוחזר.');
+    if (cardManager.open && cardTrash.length) showCardTrash();
+    else closeCardManager();
+  }
+
+  function showCardTrash() {
+    if (!cardTrash.length) { closeCardManager(); return; }
+    const snapshot = JSON.stringify(cardTrash);
+    const unchanged = () => { if (snapshot !== JSON.stringify(cardTrash)) throw staleCardsError(); };
+    showCardManager('סל המחזור', 'שחזור', 'ריקון סל המחזור', () => {
+      unchanged();
+      return restoreRemovedCard(managerList.querySelector('input:checked').value);
+    }, () => {
+      unchanged();
+      showCardManager('ריקון סל המחזור', 'מחיקה לצמיתות', '', async () => {
+        unchanged();
+        await saveCards({ cards, trash: [] });
+        closeCardManager();
+      });
+      managerMessage.textContent = t('מספר הכרטיסים שיימחקו לצמיתות') + ' ' + cardTrash.length;
+      managerCancel.onclick = showCardTrash;
+    });
+    cardTrash.forEach((entry, index) => {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'recycle';
+      input.value = entry.id;
+      input.checked = index === 0;
+      label.dataset.i18nSkip = 'true';
+      const date = new Date(entry.deletedAt).toLocaleString(window.HomeI18n?.language || 'he');
+      label.append(input, cardDetail(entry.card) + ' · ' + date);
+      managerList.append(label);
+    });
+    managerList.querySelector('input').focus();
+  }
+
+  document.getElementById('undo-card-delete').addEventListener('click', async () => {
+    try { await restoreRemovedCard(undoCardId); }
+    catch { await (cardsLoadPromise = loadCards()); cardsStatus.textContent = t('השחזור נכשל. יש לבדוק את סל המחזור.'); }
+  });
+
   async function deleteCard(card, { confirmed = false } = {}) {
     if (!confirmed && !(await confirmCardDeletion(card))) return;
-    const previous = [...cards];
-    cards = cards.filter((item) => item.id !== card.id);
-    renderCards();
+    const index = cards.findIndex(item => item.id === card.id);
     try {
-      await saveCards();
-      cardsStatus.textContent = `הכרטיס „${card.name}” נמחק.`;
-      if (cardEditor.open) closeCardEditor();
+      if (index < 0 || JSON.stringify(cards[index]) !== JSON.stringify(card)) throw staleCardsError();
+      const entry = { id: makeCardId(), deletedAt: new Date().toISOString(), index, card: cards[index] };
+      await saveCards({ cards: cards.filter(item => item.id !== card.id), trash: [entry, ...cardTrash] });
+      if (cardEditor.open && editingCardId === card.id) closeCardEditor();
+      clearTimeout(undoCardTimer);
+      undoCardId = entry.id;
+      undoCard.querySelector('span').textContent = card.name + ' · ' + t('הועבר לסל המחזור');
+      undoCard.classList.remove('hidden');
+      undoCardTimer = setTimeout(() => undoCard.classList.add('hidden'), 10000);
     } catch (error) {
-      if (error?.rollbackAllowed !== false) cards = previous;
-      renderCards();
-      cardsStatus.textContent = 'מחיקת הכרטיס נכשלה.';
-      console.error('[home-page] Card deletion failed', error);
+      if (error.code === 'CARD_SAVE_STALE_INSTANCE') {
+        if (!cardsDataQuarantined) showCardReadWarning('stale');
+        if (cardEditor.open) document.getElementById('card-conflict').classList.remove('hidden');
+      }
+      setCardStatus('העברה לסל המחזור נכשלה.', true);
     }
+  }
+
+  // Tokens are scoped to a file explicitly chosen by the user. They never
+  // enter the archive. Use Save As even when re-exporting an imported file.
+  async function exportCardBackup() {
+    const revision = cardsSaveRevision;
+    const previous = cardBaseline;
+    const latest = await readCardCopies();
+    if (!previous || latest.problem || previous.problem || cardsDataQuarantined || activeCardsSave || pendingCardsSave ||
+        revision !== cardsSaveRevision ||
+        (latest.localKey !== previous.localKey && !latest.localMatchesSdk)) {
+      managerMessage.textContent = t('לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.');
+      return;
+    }
+    const snapshot = latest.state;
+    applyCardCopies(latest);
+    showBackupCounts(snapshot.cards, snapshot.trash);
+    const blob = new Blob([JSON.stringify({ format: 'book-home', version: 1, schemaVersion: CARDS_SCHEMA_VERSION,
+      cards: snapshot.cards, trash: snapshot.trash })], { type: 'application/json' });
+    if (blob.size > 10 * 1024 * 1024) throw Error('Archive exceeds the SDK text-file limit');
+    const upload = unwrapHostResponse(await window.Otzaria.call('fs.beginBinaryWrite',
+      { purpose: 'user-file', expectedSize: blob.size }));
+    try {
+      const url = new URL(upload.uploadUrl);
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:') throw Error();
+      const result = await fetch(url, { method: 'PUT', body: blob, redirect: 'error', credentials: 'omit' });
+      if (!result.ok) throw Error();
+      const saved = unwrapHostResponse(await window.Otzaria.call('fs.commitUserFileWrite', {
+        writeToken: upload.writeToken, suggestedName: 'book-home-' + new Date().toISOString().slice(0, 10),
+        extension: 'json', title: t('ייצוא כרטיסים')
+      }));
+      if (!saved.cancelled) closeCardManager();
+    } catch (error) {
+      await window.Otzaria.call('fs.abortBinaryWrite', { writeToken: upload.writeToken }).catch(() => {});
+      throw error;
+    }
+  }
+
+  function combineCardCopies(base, state, identical) {
+    const next = cloneData(base);
+    const changes = [];
+    let conflicts = 0;
+    for (const group of ['cards', 'trash']) {
+      const byId = new Map(next[group].map(item => [item.id, item]));
+      for (const item of state[group]) {
+        const old = byId.get(item.id);
+        if (old && identical(old, item)) continue;
+        const conflict = !!old || (group === 'cards' && base.trash.some(entry => entry.card.id === item.id));
+        const card = group === 'cards' ? item : item.card;
+        if (conflict) conflicts++;
+        next[group].push(!conflict ? item : group === 'cards' ? copyCard(item) : { ...item, id: makeCardId() });
+        changes.push([t(group === 'cards' ? 'כרטיסים פעילים' : 'סל המחזור'), cardDetail(card),
+          conflict ? t('עותק') : ''].filter(Boolean).join(' · '));
+      }
+    }
+    return { next, changes, conflicts };
+  }
+
+  function listCardChanges(changes) {
+    for (const change of changes) {
+      const row = document.createElement('p');
+      row.dataset.i18nSkip = 'true';
+      row.textContent = change;
+      managerList.append(row);
+    }
+  }
+
+  function reviewCardCopies(recovery) {
+    const { next, changes } = combineCardCopies(recovery.sdk, recovery.local, sameCardContent);
+    showCardManager('בדיקת עותקי הכרטיסים', 'אישור ושמירה', '', async () => {
+      await saveCards(next, recovery);
+      closeCardManager();
+      cardsStatus.textContent = t('הכרטיסים נשמרו. אפשר לשמור ולייצא כרגיל.');
+    });
+    managerMessage.textContent = t('הכרטיסים וסל המחזור מאוצריא יישמרו בסדר הקיים. גרסאות מקומיות שונות של אותו כרטיס יתווספו כעותקים נפרדים.');
+    listCardChanges([
+      t('אוצריא') + ' · ' + t('כרטיסים פעילים') + ' ' + recovery.sdk.cards.length +
+        ' · ' + t('סל המחזור') + ' ' + recovery.sdk.trash.length,
+      t('גיבוי מקומי') + ' · ' + t('כרטיסים פעילים') + ' ' + recovery.local.cards.length +
+        ' · ' + t('סל המחזור') + ' ' + recovery.local.trash.length,
+      t('תוספות מהגיבוי המקומי') + ' ' + changes.length, ...changes
+    ]);
+  }
+
+  function previewCardImport(source) {
+    const archive = JSON.parse(source);
+    if (archive.format !== 'book-home' || archive.version !== 1 || archive.schemaVersion !== CARDS_SCHEMA_VERSION ||
+        !Array.isArray(archive.cards) || !Array.isArray(archive.trash)) throw Error();
+    const { state } = readCardCopy(archive, 'sdk');
+    if (!state) throw Error();
+    const identical = (a, b) => cardStorageKey(a) === cardStorageKey(b);
+    // Reject any lossy normalization. Only the canonical backup format is accepted.
+    if (!identical(state.cards, archive.cards) || !identical(state.trash, archive.trash)) throw Error();
+    const base = { cards, trash: cardTrash };
+    const before = JSON.stringify(base);
+    const { next, changes, conflicts } = combineCardCopies(base, state, identical);
+    if (!changes.length) { managerMessage.textContent = t('אין כרטיסים חדשים לייבוא.'); return; }
+    showCardManager('תצוגה מקדימה לפני ייבוא', 'ייבוא', '', async () => {
+      if (before !== JSON.stringify({ cards, trash: cardTrash })) throw staleCardsError();
+      await saveCards(next);
+      closeCardManager();
+      cardsStatus.textContent = t('ייבוא הכרטיסים הושלם.');
+    });
+    listCardChanges(changes);
+    managerMessage.textContent = t('תוספות') + ' ' + changes.length + ' · ' + t('מתוכן התנגשויות שיישמרו כעותק') + ' ' + conflicts;
+  }
+
+  async function importCardBackup() {
+    const file = unwrapHostResponse(await window.Otzaria.call('fs.pickUserFile',
+      { extensions: ['json'], access: 'read', title: t('ייבוא כרטיסים') }));
+    if (file.cancelled) return;
+    if (file.size > 10 * 1024 * 1024) throw Error();
+    const source = unwrapHostResponse(await window.Otzaria.call('fs.readTextFile', { token: file.token }));
+    previewCardImport(source);
+  }
+
+  function showBackupCounts(active, removed) {
+    managerMessage.textContent = t('כרטיסים פעילים') + ' ' + active.length + ' · ' + t('סל המחזור') + ' ' + removed.length;
+  }
+
+  function showCardBackup() {
+    if (cardsDataQuarantined || !cardBaseline) {
+      document.getElementById('retry-cards').focus();
+      return;
+    }
+    showCardManager('גיבוי וייבוא כרטיסים', 'ייצוא כרטיסים', 'ייבוא כרטיסים', exportCardBackup, importCardBackup);
+    showBackupCounts(cards, cardTrash);
+    managerList.textContent = t('הגיבוי כולל כרטיסים מוסתרים, מיקומי קריאה ונתיבי ספרים. יש לשמור אותו במקום פרטי.');
   }
 
   async function searchBooksForCard(query) {
@@ -7989,11 +8685,108 @@
   let connectivityGeneration = 0;
   let storeCatalog = null;
   let storeRequest = null;
-  let storeRetryAfter = 0;
+  let storeRetryTimer = null;
+  let storeSyncPending = false;
+  let storeCatalogTime = 0;
+  const storeThumbnails = new WeakMap();
+
+  // Keep one small, verified PNG per plugin in Otzaria's private storage.
+  // The host may isolate WebView origins or discard its temporary file URLs.
+  const STORE_CACHE_PREFIX = 'home_page_store_thumbnail_v1:';
+  const storeCacheChecked = new WeakSet();
+
+  function storeCacheKey(node) {
+    return STORE_CACHE_PREFIX + node.closest('.plugin-shortcut-wrap').dataset.pluginKey;
+  }
+
+  function storeCacheAllowed() {
+    return useStoreIcons() && grantedPermissions.has('network.access');
+  }
+
+  function storeImageCurrent(previous, record, revision, now) {
+    if (!previous) return false;
+    // A missing catalog entry or a generic logo is not an image update.
+    if (!record || (!String(record.image || '').trim() && previous.custom)) return true;
+    const published = Date.parse(record.updatedAt);
+    if (previous.custom && published && published < previous.published) return true;
+    if (previous.revision !== revision) return false;
+    // Without a public revision a URL can change its contents silently.
+    // Recheck it once per launch, then use the normal hourly refresh.
+    if (previous.restored && record.image && !record.updatedAt && !record.version) return false;
+    return now >= previous.time && now - previous.time < 3600000;
+  }
+
+  function validStoreCacheEntry(entry) {
+    if (!entry || typeof entry.revision !== 'string' || entry.revision.length > 4096 ||
+        !Number.isSafeInteger(entry.time) || entry.time < 0 || typeof entry.custom !== 'boolean' ||
+        !Number.isFinite(entry.published) || typeof entry.src !== 'string' || entry.src.length > 65536 ||
+        !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(entry.src)) return false;
+    // Check the PNG header before decoding, including the dimensions in IHDR.
+    try {
+      const base64 = entry.src.slice('data:image/png;base64,'.length);
+      const bytes = Uint8Array.from(atob(base64.slice(0, 32)), char => char.charCodeAt(0));
+      const header = new DataView(bytes.buffer);
+      const width = header.getUint32(16), height = header.getUint32(20);
+      return header.getUint32(12) === 0x49484452 && width > 0 && height > 0 && Math.max(width, height) === 96;
+    } catch { return false; }
+  }
+
+  async function displayStoreThumbnail(node, entry, signal, restored = false) {
+    if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return false;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = entry.src;
+    try { await image.decode(); } catch { return false; }
+    if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return false;
+    if (restored) {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      if (!hasVisibleStorePixels(context.getImageData(0, 0, canvas.width, canvas.height).data)) return false;
+    }
+    storeThumbnails.set(node, { ...entry, restored });
+    if (node.firstElementChild?.getAttribute('src') !== entry.src) {
+      node.replaceChildren(image);
+      node.dataset.iconSource = 'store';
+      updateHiddenPluginPreview(node);
+    }
+    return true;
+  }
+
+  async function restoreStoreThumbnails(nodes, signal) {
+    const pending = nodes.filter(node => node.dataset.iconSource !== 'store' && !storeCacheChecked.has(node));
+    const worker = async () => {
+      while (pending.length && !signal.aborted) {
+        const node = pending.shift();
+        if (!node.isConnected) continue;
+        try {
+          const entry = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: storeCacheKey(node) }));
+          if (validStoreCacheEntry(entry)) await displayStoreThumbnail(node, entry, signal, true);
+          if (!signal.aborted) storeCacheChecked.add(node);
+        } catch { /* Cache misses, damaged data and read failures allow a fresh download. */ }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+  }
+
+  async function rememberStoreThumbnail(node, entry, signal) {
+    if (!validStoreCacheEntry(entry) || signal.aborted || !node.isConnected) return;
+    try {
+      const key = storeCacheKey(node);
+      // Another home tab may have refreshed this icon during our download.
+      const saved = unwrapHostResponse(await window.Otzaria.call('storage.get', { key }));
+      if (signal.aborted || !node.isConnected || !storeCacheAllowed()) return;
+      if (validStoreCacheEntry(saved) && ((saved.custom && !entry.custom) ||
+          (saved.custom === entry.custom && (saved.published > entry.published ||
+            (saved.time > entry.time && saved.published === entry.published))))) return;
+      await window.Otzaria.call('storage.set', { key, value: entry });
+    } catch { /* The decoded icon remains usable even when storage is full. */ }
+  }
 
   function storeAllowed() {
-    return useStoreIcons() && grantedPermissions.has('network.access') &&
-      !hostOffline && navigator.onLine !== false;
+    return storeCacheAllowed() && !hostOffline && navigator.onLine !== false;
   }
 
   // A connected computer can still be in Otzaria's explicit offline mode.
@@ -8009,6 +8802,8 @@
     hostConnectivityKnown = false;
     stopStoreRequests();
     storeConnectivityPending = true;
+    // Start restoring icons while the connectivity request is in flight.
+    void syncStoreIcons();
     try {
       const info = unwrapHostResponse(await window.Otzaria.call('app.getConnectivity', {}));
       if (generation !== connectivityGeneration) return;
@@ -8024,6 +8819,9 @@
   }
 
   function stopStoreRequests() {
+    clearTimeout(storeRetryTimer);
+    storeRetryTimer = null;
+    storeSyncPending = false;
     storeRequest?.abort();
     storeRequest = null;
   }
@@ -8065,78 +8863,178 @@
     } catch { return null; }
   }
 
-  function loadStoreIcon(node, url, signal) {
-    if (!url || signal.aborted) return;
-    return new Promise(resolve => {
-      const image = document.createElement('img');
-      image.alt = '';
-      image.referrerPolicy = 'no-referrer';
-      const finish = () => {
-        clearTimeout(timeout);
-        signal.removeEventListener('abort', cancel);
-        image.onload = image.onerror = null;
-        resolve();
-      };
-      const cancel = () => { finish(); image.removeAttribute('src'); };
-      const timeout = setTimeout(cancel, 10000);
-      signal.addEventListener('abort', cancel, { once: true });
-      image.onerror = finish;
-      image.onload = () => {
-        if (!signal.aborted && node.isConnected && storeAllowed()) {
-          node.replaceChildren(image);
-          node.dataset.iconSource = 'store';
-          updateHiddenPluginPreview(node);
-        }
-        finish();
-      };
-      image.src = url;
-    });
+  // The Store serves smaller WebP previews for these endpoints. The path
+  // itself stays the same after an update, so key it by the public revision.
+  function storeImageUrl(record, fullSize) {
+    const source = storeIconUrl(record);
+    if (!source) return null;
+    const url = new URL(source);
+    if (/^\/api\/plugins\/[a-f0-9]{24}\/image$/i.test(url.pathname)) {
+      if (fullSize) url.searchParams.delete('size');
+      else url.searchParams.set('size', 'card');
+      const version = record.updatedAt || record.version;
+      if (version) url.searchParams.set('v', String(version));
+      // The public catalog rounds updatedAt to a day. Two versions can
+      // therefore share that date and still require different thumbnails.
+      if (record.updatedAt && record.version) url.searchParams.set('version', String(record.version));
+    }
+    return url.href;
   }
 
-  async function syncStoreIcons() {
-    if (!storeAllowed()) {
+  function hasVisibleStorePixels(pixels) {
+    // Ignore transparent pixels, compression noise and near-white placeholders.
+    // A white glyph on a transparent background is still a valid icon.
+    let ink = 0, opaque = 0, clear = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const alpha = pixels[i + 3];
+      if (alpha < 16) { clear++; continue; }
+      if (alpha >= 192) opaque++;
+      if (Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) < 245 && ++ink >= 8) return true;
+    }
+    return opaque >= 8 && clear > pixels.length / 40;
+  }
+
+  // A plain cross-origin <img> can fire load for a blank placeholder and
+  // taints the canvas. Read the SDK's temporary, plugin-scoped image instead.
+  async function readStoreThumbnail(url, signal) {
+    let file, token, objectUrl, timeout;
+    const image = document.createElement('img');
+    const cancel = () => image.removeAttribute('src');
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      try {
+        file = unwrapHostResponse(await window.Otzaria.call('network.fetchFile', {
+          url, timeoutMs: 10000, maxBytes: 2 * 1024 * 1024
+        }));
+        if (!file?.url || !file.token) return null;
+        const local = new URL(file.url);
+        if (local.protocol !== 'http:' || local.hostname !== '127.0.0.1' || !local.port ||
+            local.username || local.password || !/^[a-zA-Z0-9_-]{1,128}$/.test(file.token) ||
+            local.pathname !== '/f/book-home/' + file.token) return null;
+        token = file.token;
+      } catch (error) {
+        // Older hosts can only validate Store responses that allow CORS.
+        if (!/not_supported|unknown_method|method_not_found/i.test(error?.code || error?.message)) throw error;
+      }
+      if (signal.aborted) return null;
+      if (token) {
+        const response = await fetch(file.url, { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (signal.aborted || !blob.size || blob.size > 2 * 1024 * 1024) return null;
+        objectUrl = URL.createObjectURL(blob);
+      } else {
+        image.crossOrigin = 'anonymous';
+      }
+      image.referrerPolicy = 'no-referrer';
+      timeout = setTimeout(cancel, 10000);
+      image.src = objectUrl || url;
+      await image.decode();
+      if (signal.aborted || image.naturalWidth < 2 || image.naturalHeight < 2) return null;
+      const canvas = document.createElement('canvas');
+      const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight);
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      return hasVisibleStorePixels(pixels) ? canvas.toDataURL() : null;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (token && grantedPermissions.has('fs.user_files.read')) {
+        void window.Otzaria.call('fs.revokeFile', { token }).catch(() => {});
+      }
+    }
+  }
+
+  function scheduleStoreRetry(attempt) {
+    const delay = [1500, 6000, 30000][attempt];
+    if (!delay || !storeAllowed() || !runtimeBackgroundActive()) return;
+    storeRetryTimer = setTimeout(() => {
+      storeRetryTimer = null;
+      if (attempt > 0) storeCatalog = null;
+      void syncStoreIcons(attempt + 1);
+    }, delay);
+  }
+
+  async function syncStoreIcons(attempt = 0) {
+    if (!storeCacheAllowed()) {
       stopStoreRequests();
       storeCatalog = null;
-      storeRetryAfter = 0;
       for (const icon of pluginShortcuts.querySelectorAll('[data-icon-source="store"]')) {
+        storeCacheChecked.delete(icon);
         renderInstalledPluginToolIcon(icon, { toolTabIconName: icon.dataset.reportedIconName });
       }
       return;
     }
-    if (!hostConnectivityKnown || storeRequest || !runtimeBackgroundActive() || Date.now() < storeRetryAfter) return;
-    const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon:not([data-icon-source="store"])')];
+    if (!runtimeBackgroundActive()) return;
+    if (!storeAllowed()) {
+      stopStoreRequests();
+      storeCatalog = null;
+    }
+    if (storeRetryTimer) return;
+    if (storeRequest) { storeSyncPending = true; return; }
+    const pending = [...pluginShortcuts.querySelectorAll('.plugin-shortcut-icon')];
     if (!pending.length) return;
     const request = new AbortController();
     const { signal } = request;
     storeRequest = request;
+    let failed = false;
+    const online = hostConnectivityKnown && storeAllowed();
     const timeout = setTimeout(() => {
       if (storeRequest === request) {
         stopStoreRequests();
-        storeRetryAfter = Date.now() + 30000;
+        if (online) scheduleStoreRetry(attempt);
+        else if (hostConnectivityKnown && storeAllowed()) void syncStoreIcons();
       }
     }, 15000);
     try {
-      if (!storeCatalog) {
+      await restoreStoreThumbnails(pending, signal);
+      if (!online || signal.aborted || !storeAllowed()) return;
+      if (!storeCatalog || Date.now() - storeCatalogTime >= 5 * 60 * 1000) {
         const indexes = await fetchStoreCatalog(signal);
         if (signal.aborted) return;
         storeCatalog = indexes;
+        storeCatalogTime = Date.now();
       }
       clearTimeout(timeout);
+      const downloads = new Map();
       const worker = async () => {
         while (pending.length && !signal.aborted) {
           const node = pending.shift();
           if (!node.isConnected) continue;
           const button = node.closest('.plugin-shortcut');
           const record = findCatalogPlugin({ pluginId: button.dataset.pluginId, name: button.dataset.pluginName }, storeCatalog);
-          await loadStoreIcon(node, storeIconUrl(record), signal);
+          const url = storeImageUrl(record, attempt % 2 === 1);
+          if (!url) continue;
+          const revision = JSON.stringify([record?.image, record?.updatedAt, record?.version, button.dataset.pluginVersion]);
+          const previous = node.dataset.iconSource === 'store' && node.firstElementChild?.naturalWidth
+            ? storeThumbnails.get(node) : null;
+          const time = Date.now();
+          if (storeImageCurrent(previous, record, revision, time)) continue;
+          if (!downloads.has(url)) downloads.set(url, readStoreThumbnail(url, signal).catch(() => null));
+          const src = await downloads.get(url);
+          if (signal.aborted || !node.isConnected || !storeAllowed()) continue;
+          const entry = { src, revision, time, custom: !!String(record?.image || '').trim(), published: Date.parse(record?.updatedAt) || 0 };
+          if (!src || !await displayStoreThumbnail(node, entry, signal)) { failed = true; continue; }
+          await rememberStoreThumbnail(node, entry, signal);
         }
       };
-      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+      // Otzaria allows at most three simultaneous temporary downloads per plugin.
+      await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
     } catch {
-      if (!signal.aborted) storeRetryAfter = Date.now() + 30000;
+      failed = true;
     } finally {
       clearTimeout(timeout);
-      if (storeRequest === request) storeRequest = null;
+      if (storeRequest === request) {
+        storeRequest = null;
+        const resync = storeSyncPending;
+        storeSyncPending = false;
+        if (failed) scheduleStoreRetry(attempt);
+        else if (resync) void syncStoreIcons();
+      }
     }
   }
 
@@ -8353,6 +9251,7 @@
     button.dataset.reportedToolTabIconName = String(installedPlugin?.toolTabIconName || '');
     button.dataset.pluginId = String(installedPlugin?.pluginId || '').trim();
     button.dataset.pluginName = pluginName;
+    button.dataset.pluginVersion = String(installedPlugin?.version || '');
     button.addEventListener('click', () => {
       void openInstalledPlugin(installedPlugin, button);
     });
@@ -8447,17 +9346,30 @@
       const existing = new Map([...pluginShortcuts.querySelectorAll('.plugin-shortcut-wrap')]
         .map(wrapper => [wrapper.dataset.pluginKey, wrapper]));
       const live = new Set();
+      let storeChanged = false;
       const fragment = document.createDocumentFragment();
       for (const plugin of installed) {
         const key = installedPluginKey(plugin);
         live.add(key);
         const wrapper = existing.get(key);
         if (!wrapper) {
+          storeChanged = true;
           fragment.append(createPluginShortcut(plugin));
           continue;
         }
         const button = wrapper.querySelector('.plugin-shortcut');
         const icon = button.querySelector('.plugin-shortcut-icon');
+        const version = String(plugin.version || '');
+        const label = String(plugin.name || '').trim();
+        if (button.dataset.pluginVersion !== version || button.dataset.pluginName !== label) {
+          storeChanged = true;
+          button.dataset.pluginVersion = version;
+          button.dataset.pluginName = label;
+          button.querySelector('.plugin-shortcut-name').textContent = label;
+          button.title = 'פתח את ' + label;
+          button.setAttribute('aria-label', button.title);
+          if (icon.dataset.iconSource === 'initial') renderInstalledPluginToolIcon(icon, plugin);
+        }
         const name = String(plugin.toolTabIconName || '');
         if (icon.dataset.reportedIconName !== name) {
           button.dataset.reportedToolTabIconName = name;
@@ -8468,6 +9380,10 @@
       }
       for (const [key, wrapper] of existing) {
         if (!live.has(key)) wrapper.remove();
+      }
+      if (storeChanged) {
+        stopStoreRequests();
+        storeCatalog = null;
       }
       pluginShortcuts.append(fragment, showHiddenPluginsWrap);
       applyHiddenPluginVisibility();
@@ -8815,6 +9731,7 @@
   }
 
   async function cancelActiveContentSearch({ showMessage = false } = {}) {
+    searchUI('scan-more').classList.add('hidden');
     contentSearchSequence += 1;
     const operation = contentSearchOperation;
     if (operation) {
@@ -8843,6 +9760,8 @@
   }
 
   function clearResults() {
+    clearTimeout(debounceTimer);
+    if (status.textContent === 'מחפש…') setStatus('');
     searchSequence += 1;
     currentBooks = [];
     activeResultIndex = -1;
@@ -9062,9 +9981,10 @@
     libraryMetadataBytes = 0;
   }
 
-  async function flattenLibraryTree(node, parentPath = '', isCurrent = () => true) {
+  async function flattenLibraryTree(node, parentPath = '', isCurrent = () => true, options = {}) {
     const output = [];
     const ranges = output.pathRanges = [];
+    const folders = output.folders = [];
     output.byUid = new Map();
     let lastPath, range;
     const stack = [{ node, parentPath }];
@@ -9078,6 +9998,13 @@
       const title = String(current.title || '').trim();
       const path = String(current.path || '').trim() || (frame.parentPath && title
         ? `${frame.parentPath}\\${title}` : title || frame.parentPath);
+      if (options.directory && path && !Array.isArray(current.books)) {
+        folders.push({ path, normalized: normalizeSearchText(path) });
+      }
+      if (++visited % 1024 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!isCurrent()) return [];
+      }
       for (const raw of Array.isArray(current.books) ? current.books : []) {
         if (!raw || typeof raw.title !== 'string') continue;
         const categoryPath = path || String(raw.categoryPath || raw.path || '');
@@ -9087,6 +10014,11 @@
           isUserBook: raw.isUserBook, external: raw.external ? { provider: raw.external.provider, id: raw.external.id } : undefined,
           categoryPath
         };
+        if (options.seen) {
+          const key = treeBookKey(book);
+          if (options.seen.has(key)) continue;
+          options.seen.add(key);
+        }
         if (categoryPath !== lastPath) {
           lastPath = categoryPath;
           range = { start: output.length, end: output.length, normalized: normalizeSearchText(categoryPath) };
@@ -9096,9 +10028,15 @@
         if (book.bookUid) output.byUid.set(book.bookUid, book);
         characters += categoryPath.length + range.normalized.length + book.title.length + String(book.bookId || '').length;
         if (output.length >= LIBRARY_PATH_MAX_BOOKS || characters > LIBRARY_PATH_MAX_CHARACTERS) {
-          throw new Error('Library path cache budget exceeded');
+          // Some older hosts ignore includeBooks=false. Keep the useful
+          // prefix and let matching unloaded folders be fetched on demand.
+          range.end--;
+          if (!options.directory) throw new Error('Library path cache budget exceeded');
+          if (path) folders.push({ path, normalized: normalizeSearchText(path) });
+          break;
         }
         output.push(book);
+        if (options.limit && output.length >= options.limit) return output;
         if (++visited % 512 === 0) {
           await new Promise((resolve) => setTimeout(resolve, 0));
           if (!isCurrent()) return [];
@@ -9122,11 +10060,12 @@
     const generation = runtimeGeneration;
     const current = () => sequence === libraryTreeSequence && generation === runtimeGeneration && runtimeBackgroundActive();
     const request = (async () => {
-      const response = await window.Otzaria.call('library.getTree', { includeBooks: true });
+      const response = await window.Otzaria.call('library.getTree', { includeBooks: false });
       if (!current()) return [];
       const tree = unwrapHostResponse(response);
       if (!tree || typeof tree !== 'object') throw new Error('Library tree response is unavailable');
-      const books = await flattenLibraryTree(tree, '', current);
+      const books = await flattenLibraryTree(tree, '', current, { directory: true });
+      books.branches = new Map();
       if (current()) {
         libraryTreeCache = books;
         libraryTreeExpiresAt = Date.now() + LIBRARY_CACHE_TTL_MS;
@@ -9205,6 +10144,48 @@
         seen.add(key);
         limited.push({ ...book, _pathSearchMatch: true });
         if (limited.length >= Math.max(20, SEARCH_LIMIT)) return limited;
+      }
+    }
+    // A title miss should only cost a directory lookup. Fetch a matching
+    // subtree once, in tree order, and cache just its first unique results.
+    if (treeBooks.folders?.length && treeBooks.branches) {
+      const version = libraryTreeSequence;
+      const current = () => isCurrent() && version === libraryTreeSequence;
+      const limit = Math.max(20, SEARCH_LIMIT);
+      let covered = '';
+      for (const folder of treeBooks.folders) {
+        if (++steps % 2048 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        if (!current()) return [];
+        if (!folder.normalized.includes(normalizedQuery) || (covered && folder.path.startsWith(covered))) continue;
+        covered = folder.path.replace(/\/$/, '') + '/';
+        let branch = treeBooks.branches.get(folder.path);
+        const sample = limit + regularBooks.length;
+        if (!branch || (branch.length === branch.capacity && branch.length < sample)) {
+          try {
+            const raw = unwrapHostResponse(await window.Otzaria.call('library.getTree', { path: folder.path, includeBooks: true }));
+            if (!current()) return [];
+            if (!raw || typeof raw !== 'object') throw new Error('Missing library subtree');
+            branch = await flattenLibraryTree(raw, folder.path, current, { limit: sample, seen: new Set() });
+            if (!current()) return [];
+            branch.capacity = sample;
+            if (treeBooks.branches.size >= 32) treeBooks.branches.delete(treeBooks.branches.keys().next().value);
+            treeBooks.branches.set(folder.path, branch);
+            libraryTreeUnavailable = false;
+          } catch (error) {
+            if (current()) {
+              libraryTreeUnavailable = true;
+              console.warn('[book-home] Library folder unavailable', error);
+            }
+            return current() ? limited : [];
+          }
+        }
+        for (const book of branch) {
+          const key = treeBookKey(book);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          limited.push({ ...book, _pathSearchMatch: true });
+          if (limited.length >= limit) return limited;
+        }
       }
     }
     return limited;
@@ -9878,6 +10859,8 @@
     // Invalidate before the debounce: old async stages cannot repaint the new
     // input's list or supply an outdated Enter target during the delay.
     clearResults();
+    setStatus('');
+    if (input.value.trim().length < MIN_QUERY_LENGTH) return;
     debounceTimer = setTimeout(() => {
       if (runtimeBackgroundActive()) void searchBooks(input.value);
     }, SEARCH_DELAY_MS);
@@ -10084,7 +11067,7 @@
   document.addEventListener('book-home-language-applied', renderContentScope);
 
   contentSearchPrevious.addEventListener('click', () => { void navigateContentSearchPage(-1); });
-  contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open) renderContentBookCounts(); });
+  contentBookCountsPanel.addEventListener('toggle', () => { if (contentBookCountsPanel.open && contentBookCountsPanel.isConnected) renderContentBookCounts(); });
 
   contentSearchLoadMore.addEventListener('click', () => {
     void loadMoreContentSearchResults();
@@ -10178,7 +11161,46 @@
       if (button) openBook(currentBooks[selectedIndex], button);
     }
   });
-  input.addEventListener('blur', () => setTimeout(clearResults, 120));
+  input.addEventListener('blur', () => {
+    clearTimeout(debounceTimer);
+    const ticket = ++searchSequence;
+    // Let a result button receive its click without closing a newer search.
+    setTimeout(() => { if (ticket === searchSequence) clearResults(); }, 120);
+  });
+
+  let cardMenuTimer;
+  let cardMenuTicket = 0;
+
+  async function refreshCardMenu() {
+    clearTimeout(cardMenuTimer);
+    const ticket = ++cardMenuTicket;
+    const revision = cardsSaveRevision;
+    const generation = cardLoadGeneration;
+    const available = () => runtimeBackgroundActive() && !activeCardsSave && !pendingCardsSave &&
+      !document.querySelector('dialog[open]') && revision === cardsSaveRevision && generation === cardLoadGeneration;
+    try {
+      if (!available() || !cardBaseline) return;
+      const result = await readCardCopies();
+      if (!available() || ticket !== cardMenuTicket) return;
+      if (cardsDataQuarantined !== !!result.problem || result.problem !== cardBaseline.problem || result.sdkKey !== cardBaseline.sdkKey ||
+          result.localKey !== cardBaseline.localKey) {
+        applyCardCopies(result);
+        if (!addCardMenu.classList.contains('hidden')) positionAddCardMenu();
+      }
+    } finally {
+      // Only an open menu needs polling. Isolated WebViews receive no
+      // storage event when another instance updates its own local mirror.
+      if (ticket === cardMenuTicket && runtimeBackgroundActive() && !addCardMenu.classList.contains('hidden')) {
+        cardMenuTimer = setTimeout(() => {
+          if (!addCardMenu.classList.contains('hidden')) void refreshCardMenu();
+        }, 1500);
+      }
+    }
+  }
+
+  window.addEventListener('storage', event => {
+    if (event.key === CARDS_STORAGE_KEY) void refreshCardMenu();
+  });
 
   function focusFirstAddCardMenuItem() {
     const firstItem = addCardMenu.querySelector('[role="menuitem"]:not([disabled]):not(.hidden)');
@@ -10205,7 +11227,10 @@
     const willOpen = addCardMenu.classList.contains('hidden');
     addCardMenu.classList.toggle('hidden', !willOpen);
     addCardButton.setAttribute('aria-expanded', String(willOpen));
-    if (willOpen) positionAddCardMenu();
+    if (willOpen) {
+      positionAddCardMenu();
+      void refreshCardMenu();
+    }
     // Keyboard activation of the + button must enter the menu immediately.
     // Pointer activation keeps focus on the trigger, as users expect.
     if (willOpen && event.detail === 0) focusFirstAddCardMenuItem();
@@ -10239,7 +11264,12 @@
   addCardMenu.addEventListener('click', (event) => {
     const action = event.target?.dataset?.cardAction;
     if (!action) return;
-    if (action === 'empty') {
+    if (action === 'trash' || action === 'backup') {
+      addCardMenu.classList.add('hidden');
+      addCardButton.setAttribute('aria-expanded', 'false');
+      if (action === 'trash') showCardTrash();
+      else showCardBackup();
+    } else if (action === 'empty') {
       addCardMenu.classList.add('hidden');
       addCardButton.setAttribute('aria-expanded', 'false');
       openCardEditor();
@@ -10465,6 +11495,31 @@
     if (cardEditorForm.getAttribute('aria-busy') !== 'true') closeCardEditor();
   });
 
+  document.getElementById('retry-cards').onclick = () => { cardsLoadPromise = loadCards(); };
+  async function refreshEditorCards(asCopy) {
+    if (activeCardsSave || !cardEditor.open) return;
+    const draftId = currentCardDraftId;
+    flushCardEditorRecovery();
+    await (cardsLoadPromise = loadCards());
+    if (!cardEditor.open || draftId !== currentCardDraftId) return;
+    if (cardsDataQuarantined) { setCardStatus(t('לא ניתן לטעון כעת את הכרטיסים.'), true); return; }
+    if (asCopy) {
+      editingCardId = null;
+      editorOriginalCard = null;
+      deleteCardButton.classList.add('hidden');
+      cardEditorTitle.textContent = t('כרטיס חדש');
+      cardName.value = cardName.value.slice(0, 68) + ' (' + t('עותק') + ')';
+      flushCardEditorRecovery();
+    } else if (editingCardId && JSON.stringify(cards.find(item => item.id === editingCardId)) !== editorOriginalCard) {
+      setCardStatus(t('הכרטיס המקורי השתנה. אפשר לערוך את הטיוטה כעותק.'), true);
+      return;
+    }
+    document.getElementById('card-conflict').classList.add('hidden');
+    setCardStatus(t('הטיוטה נשארה בעורך. אפשר לשמור כעת.'));
+  }
+  document.getElementById('card-retry-draft').onclick = () => refreshEditorCards(false);
+  document.getElementById('card-copy-draft').onclick = () => refreshEditorCards(true);
+
   cardEditorForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (cardEditorForm.getAttribute('aria-busy') === 'true') return;
@@ -10479,6 +11534,11 @@
       return;
     }
 
+    if (editingCardId && JSON.stringify(cards.find(card => card.id === editingCardId)) !== editorOriginalCard) {
+      document.getElementById('card-conflict').classList.remove('hidden');
+      setCardStatus(staleCardsError().message, true);
+      return;
+    }
     let name = cardName.value.trim();
 
     if (!name) {
@@ -10530,9 +11590,6 @@
       const choice = await askEmptyEditorCard(existing);
       if (choice === 'delete') {
         await deleteCard(existing, { confirmed: true });
-        editingCardId = null;
-        currentCardDraftId = null;
-        editingCardBooks = [];
       } else {
         setCardStatus('הכרטיס לא נשמר. יש להוסיף לפחות ספר או מבואה אחת.', true);
         setTimeout(() => cardBookSearch.focus(), 0);
@@ -10595,13 +11652,14 @@
           ? 'השמירה הושלמה.' : 'הכרטיס נשמר בגיבוי המקומי בלבד.');
       }
       suspendedCardDrafts = suspendedCardDrafts.filter((draft) =>
-        draft.cardId !== editingCardId && draft.draftId !== currentCardDraftId
+        (!editingCardId || draft.cardId !== editingCardId) && draft.draftId !== currentCardDraftId
       );
       persistSuspendedCardDrafts();
       closeCardEditor();
     } catch (error) {
       if (error?.rollbackAllowed !== false) cards = previous;
       renderCards();
+      if (error.code === 'CARD_SAVE_STALE_INSTANCE') document.getElementById('card-conflict').classList.remove('hidden');
       setCardStatus(['CARD_SAVE_BUSY','CARD_SAVE_STALE_INSTANCE'].includes(error?.code)
         ? error.message : 'שמירת הכרטיס נכשלה.', true);
       console.error('[home-page] Card saving failed', error);
@@ -10616,7 +11674,11 @@
 
   deleteCardButton.addEventListener('click', async () => {
     const card = cards.find((item) => item.id === editingCardId);
-    if (card) await deleteCard(card);
+    if (card && JSON.stringify(card) === editorOriginalCard) await deleteCard(card);
+    else {
+      document.getElementById('card-conflict').classList.remove('hidden');
+      setCardStatus(staleCardsError().message, true);
+    }
   });
 
 
@@ -10708,6 +11770,8 @@
     storeConnectivityPending = false;
     hostConnectivityKnown = false;
     clearTimeout(toolRetryTimer);
+    clearTimeout(cardMenuTimer);
+    ++cardMenuTicket;
     stopStoreRequests();
     stopClosedBooksMonitor();
     // Non-stream SDK calls may already be running, but no queued request or
@@ -10718,8 +11782,10 @@
 
   function resumeRuntimeBackgroundWork() {
     runtimePaused = false;
+    if (!addCardMenu.classList.contains('hidden')) void refreshCardMenu();
     pumpBookMetadataQueue();
     if (!hostConnectivityKnown && !pluginSuspended) void refreshStoreConnectivity();
+    else if (hostConnectivityKnown && storeCacheAllowed()) void syncStoreIcons();
     if (toolIconsPending && runtimeBackgroundActive()) void syncPluginIconSources();
   }
 
@@ -10905,7 +11971,7 @@
     if (!homeSettingsSaving) void refreshHomeSettings();
     if (!hiddenPluginPreferencesSaving) hiddenPluginPreferencesLoaded = false;
     // Another instance may have saved cards while this one was suspended.
-    if (!cardEditor.open && !activeCardsSave && !pendingCardsSave) cardsLoadPromise = loadCards();
+    if (!cardEditor.open && !cardManager.open && !activeCardsSave && !pendingCardsSave) cardsLoadPromise = loadCards();
     pluginSuspended = false;
     resumeRuntimeBackgroundWork();
     void resumeContentSearchPresentation();

@@ -87,7 +87,7 @@ function recoveryFixture() {
     const CARD_EDITOR_DRAFT_MAX_BYTES = 2 * 1024 * 1024;
     const CARD_EDITOR_RECOVERY_DELAY_MS = 250, CARD_EDITOR_RECOVERY_MAX_WAIT_MS = 1000;
     let cardRecoveryTimer = null, cardRecoveryMaxTimer = null, cardRecoveryPending = false;
-    let lastCardRecoverySerialized = null, currentCardDraftId = 'draft-1', editingCardId = null;
+    let lastCardRecoverySerialized = null, currentCardDraftId = 'draft-1', editingCardId = null, editorOriginalCard = null;
     let editingCardBooks = [{ id: 1, type: 'text', title: 'ספר', positions: [{ index: 0 }] }];
     let editingCardLayoutRules = [], suspendedCardDrafts = [];
     const cardEditor = { open: true }, cardName = { value: 'baseline' };
@@ -141,33 +141,55 @@ test('synchronous recovery flush cancels timers and preserves older data on quot
   assert.equal(f.run('suspendedCardDrafts.length'), 20, 'no oldest-draft eviction');
 });
 
+function deferredCardStorage(requests) {
+  const values = new Map();
+  return { async call(method, payload) {
+    if (method === 'storage.list') return [...values.keys()];
+    if (method === 'storage.remove') return values.delete(payload.key);
+    if (method === 'storage.get') return values.get(payload.key);
+    assert.equal(method, 'storage.set');
+    if (payload.key === 'cards') {
+      const request = deferred();
+      requests.push({ payload, ...request });
+      await request.promise;
+    }
+    values.set(payload.key,payload.value);
+    return true;
+  } };
+}
+
 test('card saves bound retained snapshots and never acknowledge a discarded explicit state', async () => {
   const requests = [], localWrites = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim', 'cardStorageKey', 'sameCardContent', 'checkCardRecovery'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
-    const makeCardsStorageEnvelope = (cards) => ({ cards });
+    const CARDS_SCHEMA_VERSION = 3, cardsDataQuarantined = false, cardTrash = [];
+    let cardBaseline = { sdkKey: null, localKey: null };
+    const readCardCopies = async () => ({ ...cardBaseline, updatedAt: 0, raw: loadedCardsLocalSnapshot });
+    const showCardReadWarning = () => {};
     const unwrapHostResponse = (value) => value;
   `, {
-    window: { Otzaria: { call(method, payload) { const request = deferred(); requests.push({ payload, ...request }); return request.promise; } } },
-    localStorage: { setItem(key, value) { localWrites.push(JSON.parse(value)); } }
+    crypto: require('node:crypto').webcrypto, window: { Otzaria: deferredCardStorage(requests) },
+    localStorage: { getItem() { return localWrites.length ? JSON.stringify(localWrites.at(-1)) : null; }, setItem(key, value) { localWrites.push(JSON.parse(value)); } }
   });
   const first = f.run('saveCards()');
   const second = f.run("cards[0].name = 'two'; saveCards()");
   const same = f.run('saveCards()');
   assert.equal(second, same, 'identical queued snapshots share their precise receipt');
   await assert.rejects(f.run("cards[0].name = 'three'; saveCards()"), { code: 'CARD_SAVE_BUSY' });
+  await turn();
   assert.equal(requests.length, 1);
   assert.equal(f.run('activeCardsSave.serialized.includes("one")'), true);
   assert.equal(f.run('pendingCardsSave.serialized.includes("two")'), true);
   f.run("cards[0].name = 'mutated-after-capture'");
-  requests[0].resolve({});
+  requests[0].resolve(true);
   const receipt1 = await first;
+  await turn();
   assert.equal(receipt1.revision, 1);
   assert.equal(requests.length, 2);
   assert.equal(requests[1].payload.value.cards[0].name, 'two', 'queued snapshot cannot observe later live mutations');
-  requests[1].resolve({});
+  requests[1].resolve(true);
   const receipt2 = await second;
   assert.equal(receipt2.revision, 2);
   assert.equal(f.run('activeCardsSave'), null);
@@ -176,23 +198,28 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
 
 test('failed older dual-store save cannot roll back a newer queued state, and queue survives failure', async () => {
   const requests = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim', 'cardStorageKey', 'sameCardContent', 'checkCardRecovery'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
-    const makeCardsStorageEnvelope = (cards) => ({ cards });
+    const CARDS_SCHEMA_VERSION = 3, cardsDataQuarantined = false, cardTrash = [];
+    let cardBaseline = { sdkKey: null, localKey: null };
+    const readCardCopies = async () => ({ ...cardBaseline, updatedAt: 0, raw: loadedCardsLocalSnapshot });
+    const showCardReadWarning = () => {};
     const unwrapHostResponse = (value) => value;
   `, {
-    window: { Otzaria: { call() { const request = deferred(); requests.push(request); return request.promise; } } },
-    localStorage: { setItem() { throw new Error('local unavailable'); } }
+    crypto: require('node:crypto').webcrypto, window: { Otzaria: deferredCardStorage(requests) },
+    localStorage: { getItem() { return null; }, setItem() { throw new Error('local unavailable'); } }
   });
   const first = f.run('saveCards()');
   const firstFailure = assert.rejects(first, (error) => error.rollbackAllowed === false);
   const second = f.run("cards[0].name = 'two'; saveCards()");
+  await turn();
   requests[0].reject(new Error('SDK unavailable'));
   await firstFailure;
+  await turn();
   assert.equal(requests.length, 2);
-  requests[1].resolve({});
+  requests[1].resolve(true);
   assert.equal((await second).sdkSaved, true);
   f.run('cardsFutureStorageBlocked = true');
   await assert.rejects(f.run('saveCards()'), /newer schema/);

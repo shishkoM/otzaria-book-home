@@ -413,3 +413,25 @@ test('110 missing paths use two batches, preserving different hits in one book a
   await h.enrichCategoryPathsBulk(books);
   assert.deepEqual(calls.map(c=>c.payload.items.length),[100,10]);
 });
+
+test('path finder loads only a matching subtree, bounds large results and invalidates its cache', async () => {
+  const calls = [];
+  const h = treeHarness({ window: { Otzaria: { call: async (method, args) => {
+    assert.equal(method, 'library.getTree');
+    calls.push(args);
+    if (!args.includeBooks) return {path:'/', categories:[{path:'/אוסף'}, {path:'/אחר'}]};
+    assert.equal(args.path, '/אוסף');
+    return {path:args.path, books:Array.from({length:100001}, (_,i)=>({bookUid:'u'+i,title:'ספר '+i}))};
+  } } } });
+  assert.equal((await h.findPathBooks('חסר', [])).length, 0);
+  assert.equal(calls.length, 1);
+  const found = await h.findPathBooks('אוסף', [{bookUid:'u0'}]);
+  assert.equal(found.length, 20);
+  assert.equal(found[0].bookUid, 'u1');
+  assert.equal(h.libraryTreeCache.branches.get('/אוסף').length, 21);
+  assert.equal((await h.findPathBooks('אוס', [])).length, 20);
+  assert.equal(calls.length, 2);
+  h.invalidateLibraryCaches();
+  await h.findPathBooks('חסר', []);
+  assert.equal(calls.length, 3);
+});
