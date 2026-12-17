@@ -86,7 +86,15 @@ module.exports = async function verifyCards(browser, address) {
             case 'storage.get':
               if (p.key===key) {
                 if (options.failRead) throw Error('Temporary read failure');
-                return window.primaryGet();
+                if (options.staleOnce) {
+                  const value=options.staleOnce;
+                  options.staleOnce=null;
+                  return value;
+                }
+                const value=await window.primaryGet();
+                return !options.reorder ? value : JSON.parse(JSON.stringify(value),(_,item)=>
+                  !item || typeof item!=='object' || Array.isArray(item) ? item :
+                    Object.fromEntries(Object.entries(item).reverse()));
               }
               if (p.key==='home_page_content_search_settings_v1' && options.regex)
                 return {mode:'exact',regexEnabled:true,regexCaseSensitive:true,limit:100,scope:{cardId:'A'}};
@@ -484,6 +492,72 @@ module.exports = async function verifyCards(browser, address) {
       assert.equal(await observer.evaluate(()=>document.activeElement.dataset.cardAction),'backup');
       await finish();
     }
+    // Simulate a host that changes JSON field order even on read-back.
+    // A legacy mirror with newer audit times must not lock matching cards.
+    const later='2026-12-02T12:00:00Z';
+    primary={...base(),schemaVersion:3,trash:[]};
+    const reordered=await view({local:{...base(),updatedAt:later,
+      cards:[{...card('A'),updatedAt:later}]},reorder:true});
+    assert.equal(await reordered.isVisible('#card-read-warning'),false);
+    assert.equal(writes,0);
+    await add(reordered,'B');
+    assert.equal(writes,1);
+    assert.deepEqual(primary.cards.map(c=>c.name),['A','B']);
+    await reordered.reload();
+    await reordered.waitForSelector('.card-shortcut');
+    await menu(reordered,'backup');
+    assert.deepEqual((await backup(reordered)).cards,primary.cards);
+    await finish();
+
+    // A concurrent publication between the SDK and local reads self-heals.
+    primary={...base(),cards:[card('A'),card('B')],updatedAt:later};
+    const raceRead=await view({local:primary,staleOnce:base()});
+    await raceRead.waitForSelector('.card-shortcut');
+    assert.equal(await raceRead.isVisible('#card-read-warning'),false);
+    assert.deepEqual(await names(raceRead),['A','B']);
+    assert.equal(writes,0);
+    await finish();
+
+    // Real differences in position, hidden cards and trash survive recovery.
+    const bin=(id,name)=>({id,deletedAt:stamp,index:0,card:card(name)});
+    const local={...base(),schemaVersion:3,trash:[bin('del','L')],
+      cards:[card('A',[{...book(1),positions:[{index:24,ref:'local'}]}]),card('B'),
+        {...card('Hidden'),hiddenFromHome:true}]};
+    primary={...base(),schemaVersion:3,trash:[bin('del','S')],cards:[card('A'),card('B')]};
+    const conflict=await view({local});
+    await conflict.click('#review-card-copies');
+    assert.match(await conflict.textContent('#card-manager-list'),/Hidden/);
+    await conflict.click('#card-manager-cancel');
+    assert.equal(writes,0);
+    assert.deepEqual(await conflict.evaluate(k=>JSON.parse(localStorage.getItem(k)),key),local);
+    await conflict.click('#review-card-copies');
+    // Intervening write at the very same timestamp invalidates the preview.
+    primary.cards.push(card('C'));
+    await conflict.click('#card-manager-accept');
+    await conflict.waitForSelector('#card-manager',{state:'hidden'});
+    assert.equal(writes,0);
+    await conflict.click('#review-card-copies');
+    await conflict.click('#card-manager-accept');
+    await conflict.waitForSelector('#card-manager',{state:'hidden'});
+    assert.equal(writes,1);
+    assert.equal(await conflict.isVisible('#card-read-warning'),false);
+    assert.equal(primary.cards.length,5);
+    assert.deepEqual(primary.cards.slice(0,3).map(c=>c.id),['A','B','C']);
+    assert.equal(primary.cards[0].books[0].positions[0].index,0);
+    assert.notEqual(primary.cards[3].id,'A');
+    assert.deepEqual(primary.cards[3].books[0].positions,[{index:24,ref:'local'}]);
+    assert.equal(primary.cards[4].hiddenFromHome,true);
+    assert.deepEqual(primary.trash.map(t=>t.card.name),['S','L']);
+    assert.notEqual(primary.trash[0].id,primary.trash[1].id);
+    assert.deepEqual(await conflict.evaluate(k=>JSON.parse(localStorage.getItem(k)),key),primary);
+    await conflict.reload();
+    await conflict.waitForSelector('.card-shortcut');
+    await menu(conflict,'backup');
+    const recovered=await backup(conflict);
+    assert.deepEqual(recovered.cards,primary.cards);
+    assert.deepEqual(recovered.trash,primary.trash);
+    await finish();
+    console.log('Card copies: reordered bridge, clock skew, torn read, cancel, intervening edit, recovery, reload and export passed.');
     console.log('Issue 14: isolated writers, draft conflict, live bin, build 42, fresh backup and clean import passed.');
     console.log('Issue 13: verified read failures, three two-page storage models, edition scans, recycle bin and portable backups');
   } finally { await Promise.all(contexts.splice(0).map(ctx=>ctx.close())); }

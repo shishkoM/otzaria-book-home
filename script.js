@@ -4490,6 +4490,24 @@
     };
   }
 
+  // The bridge can round-trip a JSON object in a different field order.
+  // Revision checks must still include every field, array order and timestamp.
+  function cardStorageKey(value) {
+    return JSON.stringify(value, (_, item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+    });
+  }
+
+  // Both inputs have already passed the schema checks and normalization.
+  // Audit times can be synthesized when opening legacy cards. Deletion records,
+  // identifiers, order, books, positions, layout and visibility remain significant.
+  function sameCardContent(a, b) {
+    const content = value => JSON.stringify(value, (key, item) =>
+      key === 'createdAt' || key === 'updatedAt' ? undefined : item);
+    return content(a) === content(b);
+  }
+
   // A missing key is safe to initialise. An unreadable key may be the only
   // copy of a newer revision, so it must never trigger repair or a save.
   function readCardCopy(raw, source) {
@@ -4526,13 +4544,13 @@
       for (const list of [active, removed]) {
         if (new Set(list.map(item => item.id)).size !== list.length) throw Error();
       }
-      return { ...candidate, key: JSON.stringify(data), state: { cards: active, trash: removed } };
+      return { ...candidate, key: cardStorageKey(data), state: { cards: active, trash: removed } };
     } catch {
       return { source, problem: 'corrupt' };
     }
   }
 
-  async function readCardCopies() {
+  async function readCardPair() {
     let sdk, local, raw;
     try {
       const response = await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY });
@@ -4542,28 +4560,49 @@
       raw = localStorage.getItem(CARDS_STORAGE_KEY);
       local = readCardCopy(raw, 'local');
     } catch { local = { problem: 'failed' }; }
-    const selected = !sdk.state || local.updatedAt > sdk.updatedAt ? local : sdk;
-    // An older local mirror is expected for an isolated tab. A primary
-    // that vanishes or goes backwards after a successful read is ambiguous.
-    const missing = cardBaseline?.sdkKey ? !sdk.key : cardBaseline?.localKey && !local.key && !sdk.key;
-    const backwards = sdk.state && cardBaseline?.sdkKey && sdk.updatedAt < cardBaseline.updatedAt;
-    const disagree = missing || backwards ||
-      (sdk.state && local.state && sdk.key !== local.key && local.updatedAt >= sdk.updatedAt);
+    const baseline = cardBaseline?.problem ? null : cardBaseline;
+    // Older local mirrors are normal in isolated WebViews. Keep the primary's
+    // clock separate from the maximum timestamp used for the next write.
+    const missing = baseline?.sdkKey ? !sdk.key : baseline?.localKey && !local.key && !sdk.key;
+    const backwards = sdk.state && baseline?.sdkKey && sdk.updatedAt < baseline.sdkUpdatedAt &&
+      !sameCardContent(sdk.state, baseline.state);
+    const matches = sdk.state && local.state &&
+      (sdk.key === local.key || sameCardContent(sdk.state, local.state));
+    const divergent = sdk.state && local.state && local.updatedAt >= sdk.updatedAt && !matches;
+    const selected = !sdk.state || (!matches && local.updatedAt > sdk.updatedAt) ? local : sdk;
     const problem = ['future', 'corrupt', 'failed'].find(code => sdk.problem === code || local.problem === code) ||
-      (disagree ? 'conflict' : null);
+      (missing || backwards || divergent ? 'conflict' : null);
     return {
-      problem, raw, sdkKey: sdk.key, localKey: local.key, source: selected.source, updatedAt: selected.updatedAt || 0,
-      state: selected.state || { cards: [], trash: [] }
+      problem, raw, sdkKey: sdk.key, localKey: local.key, source: selected.source,
+      sdkUpdatedAt: sdk.updatedAt, updatedAt: Math.max(sdk.updatedAt || 0, local.updatedAt || 0),
+      state: selected.state || { cards: [], trash: [] }, localMatchesSdk: !!matches,
+      recovery: divergent && (!backwards || sameCardContent(local.state, baseline.state))
+        ? { sdkKey: sdk.key, localKey: local.key, sdk: sdk.state, local: local.state } : null
     };
   }
 
-  function showCardReadWarning(problem) {
+  async function readCardCopies() {
+    // The SDK reply and the synchronous mirror read can straddle a save.
+    // Only retry ambiguous reads. Never repair storage during a read.
+    let pair = await readCardPair();
+    if (pair.problem === 'conflict') {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      pair = await readCardPair();
+    }
+    return pair;
+  }
+
+  function showCardReadWarning(problem, recovery = null) {
+    const review = document.getElementById('review-card-copies');
+    review.classList.toggle('hidden', !recovery);
+    review.onclick = recovery ? () => reviewCardCopies(recovery) : null;
     const warning = document.getElementById('card-read-warning');
     warning.classList.toggle('hidden', !problem);
     warning.querySelector('span').textContent = t({
       future: 'נתוני הכרטיסים נוצרו בגרסה חדשה יותר. יש לעדכן את התוסף כדי למנוע פגיעה בנתונים.',
       corrupt: 'עותק כרטיסים פגום. המידע חלקי והשמירה נעולה.',
-      conflict: 'יש סתירה בין עותקי הכרטיסים. השמירה והייצוא נעולים.',
+      conflict: recovery ? 'נמצאו שתי גרסאות שונות של הכרטיסים. אפשר לבדוק ולשלב אותן.'
+        : 'לא ניתן לאמת את העותק האחרון של הכרטיסים. יש לנסות שוב לפני שמירה או ייצוא.',
       failed: 'קריאת הכרטיסים נכשלה. המידע עשוי להיות חלקי והשמירה נעולה.',
       stale: 'הכרטיסים השתנו בדף בית אחר. יש לרענן לפני השמירה.',
       backup: 'הכרטיסים נשמרו באוצריא. הגיבוי המקומי נכשל.'
@@ -4580,14 +4619,15 @@
 
   function applyCardCopies(result) {
     // A temporary failure must not erase the last known primary revision.
-    if (!result.problem || !cardBaseline) cardBaseline = result;
+    const trusted = cardBaseline && !cardBaseline.problem;
+    if (!result.problem || !trusted) cardBaseline = result;
     loadedCardsLocalSnapshot = result.raw;
     cardsFutureStorageBlocked = result.problem === 'future';
     cardsDataQuarantined = !!result.problem;
-    if (!result.problem || result.sdkKey || result.localKey || !cards.length) {
+    if (!result.problem || !trusted) {
       ({ cards, trash: cardTrash } = cloneData(result.state));
     }
-    showCardReadWarning(result.problem);
+    showCardReadWarning(result.problem, result.recovery);
     renderCards();
   }
 
@@ -4654,31 +4694,40 @@
     throw staleCardsError();
   }
 
-  async function persistCardState(state, entry, checkDeadline) {
-    const current = await readCardCopies();
-    if (!cardBaseline || current.problem || cardBaseline.problem) {
-      cardsDataQuarantined = true;
-      showCardReadWarning(current.problem || cardBaseline?.problem || 'failed');
+  function checkCardRecovery(expected, current) {
+    if (!current.recovery || expected.sdkKey !== current.sdkKey || expected.localKey !== current.localKey) {
       throw staleCardsError();
     }
-    const changed = current.sdkKey !== cardBaseline.sdkKey || current.localKey !== cardBaseline.localKey;
+  }
+
+  async function persistCardState(state, entry, checkDeadline) {
+    const current = await readCardCopies();
+    if (entry.recovery) checkCardRecovery(entry.recovery, current);
+    else if (!cardBaseline || current.problem || cardBaseline.problem) {
+      cardsDataQuarantined = true;
+      showCardReadWarning(current.problem || cardBaseline?.problem || 'failed', current.recovery);
+      throw staleCardsError();
+    }
+    const mirrorChanged = current.localKey !== cardBaseline.localKey && !current.localMatchesSdk;
+    const changed = !entry.recovery && (mirrorChanged ||
+      (current.sdkKey !== cardBaseline.sdkKey && !sameCardContent(current.state, cardBaseline.state)));
     // A changed copy that disappeared, or a local-only change without a
     // corresponding primary, is ambiguous. Keep the draft for review.
     if (changed) {
       if (current.source !== 'sdk' || !current.sdkKey || current.sdkKey === cardBaseline.sdkKey ||
-          (current.localKey !== cardBaseline.localKey && current.localKey !== current.sdkKey)) throw staleCardsError();
+          mirrorChanged) throw staleCardsError();
       if (pendingCardsSave) throw staleCardsError();
       entry.merged = true;
       state = mergeCardAdditions(cardBaseline.state, current.state, state);
     }
     const envelope = { schemaVersion: CARDS_SCHEMA_VERSION,
       updatedAt: new Date(Math.max(Date.now(), current.updatedAt + 1)).toISOString(), ...state };
-    const serialized = JSON.stringify(envelope);
+    const serialized = cardStorageKey(envelope);
     checkDeadline();
     const response = await window.Otzaria.call('storage.set', { key: CARDS_STORAGE_KEY, value: envelope });
     if (unwrapHostResponse(response) !== true) throw new Error('Card storage was not acknowledged');
     const verified = unwrapHostResponse(await window.Otzaria.call('storage.get', { key: CARDS_STORAGE_KEY }));
-    if (JSON.stringify(verified?.value ?? verified) !== serialized) throw staleCardsError();
+    if (cardStorageKey(verified?.value ?? verified) !== serialized) throw staleCardsError();
     checkDeadline();
     let localSaved = false;
     try {
@@ -4689,7 +4738,8 @@
     } catch { /* The primary acknowledged this revision. Keep its receipt. */ }
     loadedCardsLocalSnapshot = localSaved ? serialized : current.raw;
     cardBaseline = { sdkKey: serialized, localKey: localSaved ? serialized : current.localKey,
-      updatedAt: Date.parse(envelope.updatedAt), state };
+      sdkUpdatedAt: Date.parse(envelope.updatedAt), updatedAt: Date.parse(envelope.updatedAt), state };
+    if (entry.recovery) cardsDataQuarantined = false;
     showCardReadWarning(localSaved ? '' : 'backup');
     if (entry.publish || changed) {
       ({ cards, trash: cardTrash } = cloneData(state));
@@ -4698,14 +4748,14 @@
     return { sdkSaved: true, localSaved, revision: entry.revision };
   }
 
-  function saveCards(nextState = null) {
+  function saveCards(nextState = null, recovery = null) {
     if (cardsFutureStorageBlocked) {
       return Promise.reject(new Error('Card storage write blocked: newer schema detected'));
     }
     // Capture now, never after waiting for an earlier SDK acknowledgement.
     // Identical requests share a receipt. A third distinct explicit save is
     // rejected instead of discarding a state somebody is waiting to persist.
-    if (cardsDataQuarantined || !cardBaseline) return Promise.reject(staleCardsError());
+    if (!cardBaseline || (recovery ? !cardsDataQuarantined : cardsDataQuarantined)) return Promise.reject(staleCardsError());
     if ((nextState && activeCardsSave) || activeCardsSave?.publish || activeCardsSave?.merged) {
       return Promise.reject(Object.assign(new Error(t('שמירה קודמת עדיין מתבצעת. יש להמתין ולנסות שוב.')), { code: 'CARD_SAVE_BUSY' }));
     }
@@ -4718,7 +4768,7 @@
       error.rollbackAllowed = true;
       return Promise.reject(error);
     }
-    const entry = { serialized, publish: !!nextState, revision: ++cardsSaveRevision };
+    const entry = { serialized, recovery, publish: !!nextState, revision: ++cardsSaveRevision };
     entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
     if (activeCardsSave) pendingCardsSave = entry;
     else void writeCardsSnapshot(entry);
@@ -4730,9 +4780,10 @@
     const persist = async () => {
       // Fail before publishing any claim if either copy is unreadable.
       const initial = await readCardCopies();
-      if (initial.problem) {
+      if (entry.recovery) checkCardRecovery(entry.recovery, initial);
+      else if (initial.problem) {
         cardsDataQuarantined = true;
-        showCardReadWarning(initial.problem);
+        showCardReadWarning(initial.problem, initial.recovery);
         throw staleCardsError();
       }
       return withCardWriteClaim(check => persistCardState(JSON.parse(entry.serialized), entry, check));
@@ -7878,7 +7929,7 @@
     const latest = await readCardCopies();
     if (!previous || latest.problem || previous.problem || cardsDataQuarantined || activeCardsSave || pendingCardsSave ||
         revision !== cardsSaveRevision ||
-        (latest.localKey !== previous.localKey && latest.localKey !== latest.sdkKey)) {
+        (latest.localKey !== previous.localKey && !latest.localMatchesSdk)) {
       managerMessage.textContent = t('לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.');
       return;
     }
@@ -7906,17 +7957,8 @@
     }
   }
 
-  function previewCardImport(source) {
-    const archive = JSON.parse(source);
-    if (archive.format !== 'book-home' || archive.version !== 1 || archive.schemaVersion !== CARDS_SCHEMA_VERSION ||
-        !Array.isArray(archive.cards) || !Array.isArray(archive.trash)) throw Error();
-    const { state } = readCardCopy(archive, 'sdk');
-    if (!state) throw Error();
-    const identical = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    // Reject any lossy normalization. Only the canonical backup format is accepted.
-    if (!identical(state.cards, archive.cards) || !identical(state.trash, archive.trash)) throw Error();
-    const next = cloneData({ cards, trash: cardTrash });
-    const before = JSON.stringify(next);
+  function combineCardCopies(base, state, identical) {
+    const next = cloneData(base);
     const changes = [];
     let conflicts = 0;
     for (const group of ['cards', 'trash']) {
@@ -7924,7 +7966,7 @@
       for (const item of state[group]) {
         const old = byId.get(item.id);
         if (old && identical(old, item)) continue;
-        const conflict = !!old || (group === 'cards' && cardTrash.some(entry => entry.card.id === item.id));
+        const conflict = !!old || (group === 'cards' && base.trash.some(entry => entry.card.id === item.id));
         const card = group === 'cards' ? item : item.card;
         if (conflict) conflicts++;
         next[group].push(!conflict ? item : group === 'cards' ? copyCard(item) : { ...item, id: makeCardId() });
@@ -7932,6 +7974,47 @@
           conflict ? t('עותק') : ''].filter(Boolean).join(' · '));
       }
     }
+    return { next, changes, conflicts };
+  }
+
+  function listCardChanges(changes) {
+    for (const change of changes) {
+      const row = document.createElement('p');
+      row.dataset.i18nSkip = 'true';
+      row.textContent = change;
+      managerList.append(row);
+    }
+  }
+
+  function reviewCardCopies(recovery) {
+    const { next, changes } = combineCardCopies(recovery.sdk, recovery.local, sameCardContent);
+    showCardManager('בדיקת עותקי הכרטיסים', 'אישור ושמירה', '', async () => {
+      await saveCards(next, recovery);
+      closeCardManager();
+      cardsStatus.textContent = t('הכרטיסים נשמרו. אפשר לשמור ולייצא כרגיל.');
+    });
+    managerMessage.textContent = t('הכרטיסים וסל המחזור מאוצריא יישמרו בסדר הקיים. גרסאות מקומיות שונות של אותו כרטיס יתווספו כעותקים נפרדים.');
+    listCardChanges([
+      t('אוצריא') + ' · ' + t('כרטיסים פעילים') + ' ' + recovery.sdk.cards.length +
+        ' · ' + t('סל המחזור') + ' ' + recovery.sdk.trash.length,
+      t('גיבוי מקומי') + ' · ' + t('כרטיסים פעילים') + ' ' + recovery.local.cards.length +
+        ' · ' + t('סל המחזור') + ' ' + recovery.local.trash.length,
+      t('תוספות מהגיבוי המקומי') + ' ' + changes.length, ...changes
+    ]);
+  }
+
+  function previewCardImport(source) {
+    const archive = JSON.parse(source);
+    if (archive.format !== 'book-home' || archive.version !== 1 || archive.schemaVersion !== CARDS_SCHEMA_VERSION ||
+        !Array.isArray(archive.cards) || !Array.isArray(archive.trash)) throw Error();
+    const { state } = readCardCopy(archive, 'sdk');
+    if (!state) throw Error();
+    const identical = (a, b) => cardStorageKey(a) === cardStorageKey(b);
+    // Reject any lossy normalization. Only the canonical backup format is accepted.
+    if (!identical(state.cards, archive.cards) || !identical(state.trash, archive.trash)) throw Error();
+    const base = { cards, trash: cardTrash };
+    const before = JSON.stringify(base);
+    const { next, changes, conflicts } = combineCardCopies(base, state, identical);
     if (!changes.length) { managerMessage.textContent = t('אין כרטיסים חדשים לייבוא.'); return; }
     showCardManager('תצוגה מקדימה לפני ייבוא', 'ייבוא', '', async () => {
       if (before !== JSON.stringify({ cards, trash: cardTrash })) throw staleCardsError();
@@ -7939,12 +8022,7 @@
       closeCardManager();
       cardsStatus.textContent = t('ייבוא הכרטיסים הושלם.');
     });
-    for (const change of changes) {
-      const row = document.createElement('p');
-      row.dataset.i18nSkip = 'true';
-      row.textContent = change;
-      managerList.append(row);
-    }
+    listCardChanges(changes);
     managerMessage.textContent = t('תוספות') + ' ' + changes.length + ' · ' + t('מתוכן התנגשויות שיישמרו כעותק') + ' ' + conflicts;
   }
 

@@ -160,7 +160,7 @@ function deferredCardStorage(requests) {
 
 test('card saves bound retained snapshots and never acknowledge a discarded explicit state', async () => {
   const requests = [], localWrites = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim', 'cardStorageKey', 'sameCardContent', 'checkCardRecovery'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';
@@ -198,7 +198,7 @@ test('card saves bound retained snapshots and never acknowledge a discarded expl
 
 test('failed older dual-store save cannot roll back a newer queued state, and queue survives failure', async () => {
   const requests = [];
-  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim'], `
+  const f = fixture(['saveCards', 'writeCardsSnapshot', 'persistCardState', 'withCardWriteClaim', 'cardStorageKey', 'sameCardContent', 'checkCardRecovery'], `
     let activeCardsSave = null, pendingCardsSave = null, cardsSaveRevision = 0, loadedCardsLocalSnapshot = null;
     let cardsFutureStorageBlocked = false, cards = [{id: 'a', name: 'one'}];
     const CARDS_STORAGE_KEY = 'cards';

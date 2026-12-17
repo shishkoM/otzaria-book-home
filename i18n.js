@@ -4,7 +4,16 @@
   // UI-only translations. Torah/book/plugin/card names and user content are
   // intentionally not translated unless the surrounding UI phrase is known.
   const EN = {
-    "יש סתירה בין עותקי הכרטיסים. השמירה והייצוא נעולים.": "The card copies disagree. Saving and export are disabled.",
+    "נמצאו שתי גרסאות שונות של הכרטיסים. אפשר לבדוק ולשלב אותן.": "Two different versions of your cards were found. You can review and combine them.",
+    "לא ניתן לאמת את העותק האחרון של הכרטיסים. יש לנסות שוב לפני שמירה או ייצוא.": "Could not verify the latest copy of your cards. Retry before saving or exporting.",
+    "בדיקת העותקים": "Review copies",
+    "בדיקת עותקי הכרטיסים": "Review card copies",
+    "אישור ושמירה": "Confirm and save",
+    "הכרטיסים נשמרו. אפשר לשמור ולייצא כרגיל.": "Cards saved. You can now save and export as usual.",
+    "הכרטיסים וסל המחזור מאוצריא יישמרו בסדר הקיים. גרסאות מקומיות שונות של אותו כרטיס יתווספו כעותקים נפרדים.": "The Otzaria cards and recycle bin will keep their order. Different local versions of the same card will be added as separate copies.",
+    "אוצריא": "Otzaria",
+    "גיבוי מקומי": "Local backup",
+    "תוספות מהגיבוי המקומי": "Additions from the local backup",
     "לא ניתן לאמת את הכרטיסים העדכניים. לא נוצר גיבוי. יש לרענן ולנסות שוב.": "Could not verify the latest cards. No backup was created. Refresh and try again.",
     "עותק כרטיסים פגום. המידע חלקי והשמירה נעולה.": "A card copy is damaged. The view is partial and saving is disabled.",
     "קריאת הכרטיסים נכשלה. המידע עשוי להיות חלקי והשמירה נעולה.": "Could not read cards. Some data may be missing. Saving is disabled.",
