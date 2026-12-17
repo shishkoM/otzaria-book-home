@@ -1,5 +1,7 @@
 # Repository instructions
 
+**The user directing the AI has final authority over project decisions.** If the user's request conflicts with project documentation, including an earlier decision or a rule marked mandatory, pause the affected action. Explain what the documentation says and what the user requested, ask the user how to proceed, and wait for their answer. Follow their decision and record it.
+
 - Keep the plugin version at **0.1.5** until the user explicitly requests a different version. Do not increment it automatically for fixes or builds.
 - Preserve the completed Issue #1 fixes when changing release metadata or packaging.
 - Keep `manifest.json`, `package.json`, `package-lock.json`, package filenames and current build/download instructions consistent with the approved version.
