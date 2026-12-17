@@ -10,7 +10,7 @@
 
 **זהירות בפרסום.** תהליך הבנייה מופעל בכל דחיפה. דחיפה ל־`main` עלולה לפרסם קובץ התקנה גם אם שונו רק קובצי תיעוד. בדקו את תנאי ההפצה לפני דחיפה.
 
-[המאגר](https://github.com/shishkoM/otzaria-book-home) · [קוד בנייה 55](https://github.com/shishkoM/otzaria-book-home/tree/3799184c14bd73c136cc5687b1a76fab332d96fe) · [הענף ששולב](https://github.com/shishkoM/otzaria-book-home/tree/experiment/issue-13) · [ההפרש בין 42 ל־54](https://github.com/shishkoM/otzaria-book-home/compare/72eb40f400b76036dd668d97f1a48841679b7115...94f12a0bdc125698602aa2cf54fb2f3cf874458b) · [כל הבניות](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml) · [הפצות](https://github.com/shishkoM/otzaria-book-home/releases)
+[המאגר](https://github.com/shishkoM/otzaria-book-home) · [קוד בנייה 55](https://github.com/shishkoM/otzaria-book-home/tree/3799184c14bd73c136cc5687b1a76fab332d96fe) · [הקוד ששולב](https://github.com/shishkoM/otzaria-book-home/tree/56cc6caecf36e74d064aef3b1cc03ccb3a20bb4f) · [ההפרש בין 42 ל־54](https://github.com/shishkoM/otzaria-book-home/compare/72eb40f400b76036dd668d97f1a48841679b7115...94f12a0bdc125698602aa2cf54fb2f3cf874458b) · [כל הבניות](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml) · [הפצות](https://github.com/shishkoM/otzaria-book-home/releases)
 
 **המטרה** · דף בית מהיר שמרגיש חלק מאוצריא. לחיצה על הפלוס, איתור ספר או מראה מקום, חיפוש בתוכן, חזרה לספרים שנסגרו, פתיחת תוסף, יצירת כרטיס לימוד עם ספרים ומיקומים ופתיחת כמה ספרים יחד. העיצוב אמור להיות תואם לחלונית ״כלים״ ולצבעי המשתמש.
 
@@ -38,6 +38,8 @@
 **פתיחה ישירה** · [הדיון #7546](https://github.com/Otzaria/otzaria/issues/7546) ו־[המימוש #7553](https://github.com/Otzaria/otzaria/pull/7553) קובעים שהמארח אחראי למיקום. התוסף מצהיר על `allowMultipleInstances` ומוסר את מצב המתג דרך `plugin.setNewTabPage`. אירוע `plugin.page_opened` עם `source: 'newTabButton'` ו־`newTabCreated: true` מונע פתיחה כפולה. במארח ישן נשמר מסלול `plugin.openSelf`, ולכן ייתכן מעבר דרך הלשונית הקיימת. לבדוק לחיצות מהירות, הגעה לתקרת המופעים, חלונות נפרדים, פתיחה ראשונה וסגירה לפי `isSelf`. רישום שנדחה מקבל הסבר וניסיון חוזר.
 
 ## סמלים ועיצוב
+
+חלוניות הריחוף מוצגות בצמוד לפקד ונשארות בגבולות חלון התוסף. בריחוף על הכותרת ״הכרטיסים שלי״ מוצג ההסבר ״כרטיסי לימוד חכמים עם חיפוש, תוכן עניינים, גיבוי, תיקון קישורים״. ההסבר מופיע בשפת הממשק, בלי להוסיף כיתוב קבוע או לשנות את סדר הניווט במקלדת.
 
 **דרישה מחייבת — תגית החנות ״מראה תואם לאוצריא״ (17.12.2026):** בכל שינוי בתוסף יש לשמור על התאימות לדרישות העיצוב של חנות התוספים, כדי לשמור על הזכאות לתגית. הכוונה אינה להעתקת העיצוב או לפריסה זהה לאוצריא, אלא בראש ובראשונה לצבעים יחסיים/סמנטיים שנגזרים מערכת הנושא הפעילה של המארח ולהתאמה לכללי העיצוב הרשמיים העדכניים. לתוסף מותר לשמור על מבנה, פריסה, רכיבים וסגנון חזותי ייחודיים במסגרת הכללים.
 

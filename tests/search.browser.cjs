@@ -338,7 +338,7 @@ const server = http.createServer((req,res)=>{
   await page.waitForFunction(()=>document.activeElement.id==='content-search');
   assert.equal(await countQueries(),queries);
   assert.equal(await page.inputValue('#content-search'),'שבת קודש');
-  assert.match(await page.getAttribute('#content-search-settings-button','title'),/מקורות לשיעור/);
+  assert.match(await page.getAttribute('#content-search-settings-button','data-tooltip'),/מקורות לשיעור/);
   await page.click('#content-search-submit');
   await page.waitForFunction(n=>window.__calls.filter(c=>c.method==='search.query').length>n, queries);
   assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.method==='search.query').at(-1).payload.books),[{bookUid:'alt-uid'}]);

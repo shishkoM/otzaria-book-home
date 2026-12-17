@@ -2636,3 +2636,31 @@ button.content-search-book-count-row:disabled { cursor: default; }
 .content-hit-row .collect-source { width: 1.1rem; height: 1.1rem; accent-color: var(--color-primary); }
 .content-hit-row:has(.collect-source:checked), .search-action[aria-pressed="true"] { background: var(--color-secondary-container); color: var(--color-on-secondary-container); }
 #toolbarBookDetails { max-height: 24vh; overflow: auto; white-space: pre-line; }
+
+
+/* The host's tooltip uses surfaceContainerHigh, onSurface, an outline border,
+   the shared radius and a floating shadow. Keep its anchor inside the WebView. */
+#home-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 10000;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 16px));
+  min-height: 24px;
+  padding: 3px 10px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius);
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-shadow) 22%, transparent);
+  font: 400 max(12px, .875rem)/1.4 var(--font-ui);
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+#home-tooltip[hidden] { display: none; }
+#home-tooltip::backdrop { background: transparent; pointer-events: none; }

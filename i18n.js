@@ -174,6 +174,7 @@
     'טעינת ההגדרות נכשלה. יש לפתוח את ההגדרות מחדש.':'Could not load preferences. Reopen home settings to retry.',
 
     'דף הבית':'Home','דף בית חדש':'New home tab','פתח דף בית נוסף':'Open another home tab','לא ניתן לפתוח דף בית נוסף. יש לבדוק את תמיכת גרסת אוצריא במופעים מרובים.':'Could not open another home tab. Check whether your Otzaria version supports multiple instances.','איתור ספר':'Find a book','כולל ספרים אישיים':'Include personal books','חיפוש באוצריא':'Search in Otzaria','פתח את החיפוש המובנה של אוצריא':'Open Otzaria’s built-in search','חיפוש בתוך הספרים':'Search in books','חפש בתוך הספרים':'Search in books',
+    'כרטיסי לימוד חכמים עם חיפוש, תוכן עניינים, גיבוי, תיקון קישורים':'Smart study cards with search, a table of contents, backup and link repair',
     'התוספים שלי':'My plugins','תוספים מותקנים':'Installed plugins','הכרטיסים שלי':'My cards','כרטיסים שמורים':'Saved cards',
     'ספרים שנסגרו':'Closed books','היסטוריית ספרים שנסגרו':'Closed-book history','פתיחה מחדש במקום האחרון':'Reopen at last position',
     'רענון':'Refresh','רענון הספרים שנסגרו':'Refresh closed books','היסטוריית חיפושים':'Search history','הגדרות חיפוש':'Search settings',
@@ -378,7 +379,7 @@
   });
 
   let lang = 'he';
-  const attrs = ['title', 'aria-label', 'placeholder'];
+  const attrs = ['title', 'data-tooltip', 'aria-label', 'placeholder'];
   const sacredSelectors = [
     '[data-i18n-skip]', '.book-title', '.card-shortcut-name',
     '.plugin-shortcut-name', '.closed-history-item-title',
