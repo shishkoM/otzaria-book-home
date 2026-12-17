@@ -43,3 +43,9 @@
 
 - ענף `experiment/issue-13` עודכן בתיעוד בלבד ב־[d0a26c49](https://github.com/shishkoM/otzaria-book-home/commit/d0a26c494aff4ef00be7ea1ea6fefd310758f3d9); [יומן ענף העבודה](https://github.com/shishkoM/otzaria-book-home/blob/d0a26c494aff4ef00be7ea1ea6fefd310758f3d9/docs/AGENT-CHANGES.md), [הנחיות הענף](https://github.com/shishkoM/otzaria-book-home/blob/d0a26c494aff4ef00be7ea1ea6fefd310758f3d9/AGENTS.md).
 - אומת שכל חמשת קובצי התיעוד שנכתבו בענף נקראו בחזרה והתאימו. ראש הענף תאם לקומיט. קוד המוצר בבנייה הקודמת לא השתנה. הרשומה הנוכחית מקשרת את הדיווח הענפי ליומן הקובע; אין בה פתיחת Issue/PR, הפצה או שינוי קוד.
+
+## 2026-12-17 13:17 · ChatGPT · הבהרת הרשאות לפי בעלות המאגר
+
+- בסיס: [139d79cd](https://github.com/shishkoM/otzaria-book-home/commit/139d79cdc3af20979423f77029b302788aff5cb9), ענף `main`.
+- הבהרת המשתמש: במאגרים שלו מותר ליצור דברים כחלק מהעבודה, ללא אישור נפרד. רק במאגרים ציבוריים חיצוניים, ובפרט אוצריא הרשמית, פתיחת Issue/PR מחייבת בקשה או אישור מפורש. בקשה לשינוי יכולת המארח/SDK של אוצריא מיועדת למאגר הרשמי, לא לפורק האישי.
+- השינוי: הוחלף נוסח ההרשאות המחמיר מדי בקובצי ההנחיות והכניסה ובמסמך הפיתוח; הדיווח הקודם נשמר כהיסטוריה, והבהרה זו גוברת עליו. ההבהרה מתועדת גם ב[יומן ענף העבודה](https://github.com/shishkoM/otzaria-book-home/blob/experiment/issue-13/docs/AGENT-CHANGES.md). חובת הקריאה, הדיווח ושמירת פרטיות נשארו בתוקף; אין בכך הרשאה למיזוג או הפצה. אין שינוי בקוד, CI, גרסה או הגדרות, ואין פתיחה של Issue/PR. אימות קריאה חוזרת ו־diff לאחר השמירה.
