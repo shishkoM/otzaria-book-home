@@ -6,6 +6,8 @@
 
 **17 בדצמבר 2026** · [קוד הייחוס 72eb40f4](https://github.com/shishkoM/otzaria-book-home/commit/72eb40f400b76036dd668d97f1a48841679b7115) · [יומן שינויים](AGENT-CHANGES.md) · [הנחיות לאייג׳נטים](../AGENTS.md)
 
+**בנייה 57 · 17.12.2026** · [מיזוג חלוניות הריחוף](https://github.com/shishkoM/otzaria-book-home/commit/03da63b0656f0ebba47301779008e4f0ca8f1f89) כולל את ההסבר על ״הכרטיסים שלי״. [הבדיקות והפרסום](https://github.com/shishkoM/otzaria-book-home/actions/runs/50064765835) הסתיימו בהצלחה. [קובץ התקנה לגרסה 0.1.5](https://github.com/shishkoM/otzaria-book-home/releases/download/book-home-0.1.5-build-50064765835-1/book-home-0.1.5.otzplugin). הבדיקות בוצעו עם מארח מדומה. ההתקנה באוצריא בפועל טרם נבדקה.
+
 **עדכון 17.12.2026** · בסיס הפיתוח ב־`main` הוא כעת [ענף בנייה 54](https://github.com/shishkoM/otzaria-book-home/commit/56cc6caecf36e74d064aef3b1cc03ccb3a20bb4f). בעל המאגר אישר לשלב ולהפעיל פרסום אוטומטי לאחר בדיקות מול מארח מדומה. הבדיקה בשני חלונות אוצריא מותקנת נשארה פתוחה במסגרת [משימה 14](https://github.com/shishkoM/otzaria-book-home/issues/14). הגרסה נשארת `0.1.5`. ההפניות לבניות 42 ו־54 להלן מתארות את ההיסטוריה. [בנייה 55](https://github.com/shishkoM/otzaria-book-home/actions/runs/50048427673) עברה את ארבעת השלבים ו[פורסמה כגרסת ניסוי](https://github.com/shishkoM/otzaria-book-home/releases/tag/book-home-0.1.5-build-50048427673-1).
 
 **זהירות בפרסום.** תהליך הבנייה מופעל בכל דחיפה. דחיפה ל־`main` עלולה לפרסם קובץ התקנה גם אם שונו רק קובצי תיעוד. בדקו את תנאי ההפצה לפני דחיפה.
