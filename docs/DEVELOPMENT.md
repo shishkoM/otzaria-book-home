@@ -6,11 +6,11 @@
 
 **17 בדצמבר 2026** · [קוד הייחוס 72eb40f4](https://github.com/shishkoM/otzaria-book-home/commit/72eb40f400b76036dd668d97f1a48841679b7115) · [יומן שינויים](AGENT-CHANGES.md) · [הנחיות לאייג׳נטים](../AGENTS.md)
 
-**עדכון 17.12.2026** · בסיס הפיתוח ב־`main` הוא כעת [ענף בנייה 54](https://github.com/shishkoM/otzaria-book-home/commit/56cc6caecf36e74d064aef3b1cc03ccb3a20bb4f). בעל המאגר אישר לשלב ולהפעיל פרסום אוטומטי לאחר בדיקות מול מארח מדומה. הבדיקה בשני חלונות אוצריא מותקנת נשארה פתוחה במסגרת [משימה 14](https://github.com/shishkoM/otzaria-book-home/issues/14). הגרסה נשארת `0.1.5`. ההפניות לבניות 42 ו־54 להלן מתארות את ההיסטוריה. את תוצאת ההפצה יש לאמת ב־[Releases](https://github.com/shishkoM/otzaria-book-home/releases).
+**עדכון 17.12.2026** · בסיס הפיתוח ב־`main` הוא כעת [ענף בנייה 54](https://github.com/shishkoM/otzaria-book-home/commit/56cc6caecf36e74d064aef3b1cc03ccb3a20bb4f). בעל המאגר אישר לשלב ולהפעיל פרסום אוטומטי לאחר בדיקות מול מארח מדומה. הבדיקה בשני חלונות אוצריא מותקנת נשארה פתוחה במסגרת [משימה 14](https://github.com/shishkoM/otzaria-book-home/issues/14). הגרסה נשארת `0.1.5`. ההפניות לבניות 42 ו־54 להלן מתארות את ההיסטוריה. [בנייה 55](https://github.com/shishkoM/otzaria-book-home/actions/runs/50048427673) עברה את ארבעת השלבים ו[פורסמה כגרסת ניסוי](https://github.com/shishkoM/otzaria-book-home/releases/tag/book-home-0.1.5-build-50048427673-1).
 
 **זהירות בפרסום.** תהליך הבנייה מופעל בכל דחיפה. דחיפה ל־`main` עלולה לפרסם קובץ התקנה גם אם שונו רק קובצי תיעוד. בדקו את תנאי ההפצה לפני דחיפה.
 
-[המאגר](https://github.com/shishkoM/otzaria-book-home) · [הקוד שפורסם](https://github.com/shishkoM/otzaria-book-home/tree/72eb40f400b76036dd668d97f1a48841679b7115) · [ענף הניסוי](https://github.com/shishkoM/otzaria-book-home/tree/experiment/issue-13) · [ההפרש בין 42 ל־54](https://github.com/shishkoM/otzaria-book-home/compare/72eb40f400b76036dd668d97f1a48841679b7115...94f12a0bdc125698602aa2cf54fb2f3cf874458b) · [כל הבניות](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml) · [הפצות](https://github.com/shishkoM/otzaria-book-home/releases)
+[המאגר](https://github.com/shishkoM/otzaria-book-home) · [קוד בנייה 55](https://github.com/shishkoM/otzaria-book-home/tree/3799184c14bd73c136cc5687b1a76fab332d96fe) · [הענף ששולב](https://github.com/shishkoM/otzaria-book-home/tree/experiment/issue-13) · [ההפרש בין 42 ל־54](https://github.com/shishkoM/otzaria-book-home/compare/72eb40f400b76036dd668d97f1a48841679b7115...94f12a0bdc125698602aa2cf54fb2f3cf874458b) · [כל הבניות](https://github.com/shishkoM/otzaria-book-home/actions/workflows/verify.yml) · [הפצות](https://github.com/shishkoM/otzaria-book-home/releases)
 
 **המטרה** · דף בית מהיר שמרגיש חלק מאוצריא. לחיצה על הפלוס, איתור ספר או מראה מקום, חיפוש בתוכן, חזרה לספרים שנסגרו, פתיחת תוסף, יצירת כרטיס לימוד עם ספרים ומיקומים ופתיחת כמה ספרים יחד. העיצוב אמור להיות תואם לחלונית ״כלים״ ולצבעי המשתמש.
 
@@ -74,7 +74,7 @@
 - **תצוגה מקדימה.** אפשר לבחור מקור מתוך תוצאה מאוחדת. פתיחה, העתקה והוספה לכרטיס מתייחסות למקור הנבחר ולשורה המדויקת. אפשר לאסוף כמה מקורות לכרטיס אחד. אין להכפיל מיקום זהה באותה מהדורה. הרחבת הקשר עד 12 שורות בכל צד כאשר העוגן ניתן לאימות. ב־PDF, בספר מוגן או בעוגן שאינו אמין מוצג הקטע הזמין עם הסבר.
 - **קיצורים.** Enter להרצה או פתיחת תוצאה, Alt+Enter להגדרות חיפוש או לתפריט כרטיס לפי המיקוד, F4 לתצוגה מקדימה, חצים לבחירה, Page Up ו־Page Down למעבר בין תקצירים, Ctrl עם מקשים אלה לדפדוף בעמודים ו־Esc לעצירה. ההעתקה הרגילה נפרדת מהעתקה עם הקשר.
 
-## מה לבדוק לפני שילוב 54
+## בדיקות המשך באוצריא המותקנת לאחר שילוב 54
 
 1. בסביבה מבודדת עם נתוני ניסוי להכין ארבע מהדורות, שתיים באותו שם, שתי קבוצות פתיחה וכרטיס עם מיקום אחרון. לבדוק שחזור, הוספה משני מופעים, עריכה מול מחיקה, שינוי סדר וייבוא חוזר.
 2. להשאיר עורך פתוח בזמן מעבר למופע אחר. לאמת שטיוטה, בחירה ומיקוד נשמרים, לרבות כשל זמני בקריאה. לבצע את חמשת שחזורי #14 ואת בדיקת נעילת שווא. להשוות בפועל את הייצוא למידע שנשמר.
