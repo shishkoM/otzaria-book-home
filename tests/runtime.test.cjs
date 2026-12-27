@@ -435,3 +435,60 @@ test('path finder loads only a matching subtree, bounds large results and invali
   await h.findPathBooks('חסר', []);
   assert.equal(calls.length, 3);
 });
+
+
+test('native title finder receives the full ranked result set and merges independent lookups without losing positions', async () => {
+  assert.match(source, /const SEARCH_LIMIT = Number\\.MAX_SAFE_INTEGER;/,
+    'the plugin must not impose an arbitrary 1,000-result ceiling');
+  const nativeBooks = Array.from({ length: 1205 }, (_, index) => ({
+    id: index + 1, title: `ספר ${index + 1}`, bookId: `book-${index + 1}`,
+    type: 'text', source: 'library', index: 0
+  }));
+  let nativeRequest;
+  const rendered = [];
+  const h = harness([
+    'runtimeBackgroundActive', 'numericBookId', 'normalizeSearchText',
+    'finderBookFolderKey', 'treeBookKey', 'referenceLocationKey',
+    'dedupeFinderResults', 'normalizeBooks', 'finderResultKey',
+    'publishFinderResults', 'searchBooks'
+  ], {
+    MIN_QUERY_LENGTH: 2,
+    SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
+    searchSequence: 0,
+    runtimeGeneration: 0,
+    activeResultIndex: -1,
+    currentBooks: [],
+    libraryTreeUnavailable: false,
+    finderHostCall: async (_method, payload) => {
+      nativeRequest = payload;
+      return nativeBooks;
+    },
+    findReferenceBooks: async () => [
+      { ...nativeBooks[0], index: 0, requestedReference: 'מקור א' },
+      { ...nativeBooks[0], index: 44, requestedReference: 'מקור ב' }
+    ],
+    findPathBooks: async () => [
+      { id: 9001, title: 'ספר שנמצא בתיקייה', bookId: 'path-book',
+        type: 'text', source: 'library', index: 7, categoryPath: 'תיקייה' }
+    ],
+    enrichCategoryPathsBulk: async books => books,
+    enrichVisibleBooks: async books => books,
+    englishKeyboardToHebrew: () => null,
+    setStatus() {},
+    clearResults() {},
+    renderResults(books) { h.currentBooks = books; rendered.push(books); }
+  });
+
+  await h.searchBooks('ספר');
+  assert.equal(nativeRequest.query, 'ספר');
+  assert.equal(nativeRequest.limit, Number.MAX_SAFE_INTEGER);
+  assert.equal(h.currentBooks.length, 1207,
+    'all 1,205 native results, one distinct reference position and one independent path result remain');
+  assert.equal(h.currentBooks.filter(book => book.id === 1 && book.index === 0).length, 1,
+    'an identical destination is deduplicated');
+  assert.equal(h.currentBooks.filter(book => book.id === 1 && book.index === 44).length, 1,
+    'a different position in the same book is preserved');
+  assert.ok(h.currentBooks.some(book => book.bookId === 'path-book'),
+    'independent folder/path search remains additive');
+  assert.ok(rendered.length >= 1);
+});
