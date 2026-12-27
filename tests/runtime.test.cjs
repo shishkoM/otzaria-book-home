@@ -492,3 +492,34 @@ test('native title finder receives the full ranked result set and merges indepen
     'independent folder/path search remains additive');
   assert.ok(rendered.length >= 1);
 });
+
+
+test('native title search keeps Otzaria minimum of three characters while independent path and reference searches still run at two', async () => {
+  const calls = [];
+  const h = harness([
+    'runtimeBackgroundActive', 'numericBookId', 'normalizeSearchText',
+    'finderBookFolderKey', 'treeBookKey', 'referenceLocationKey',
+    'dedupeFinderResults', 'normalizeBooks', 'finderResultKey',
+    'publishFinderResults', 'searchBooks'
+  ], {
+    MIN_QUERY_LENGTH: 2,
+    NATIVE_TITLE_MIN_QUERY_LENGTH: 3,
+    SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
+    searchSequence: 0, runtimeGeneration: 0, activeResultIndex: -1,
+    currentBooks: [], libraryTreeUnavailable: false,
+    finderHostCall: async (method, payload) => { calls.push({kind:'native',method,payload}); return []; },
+    findReferenceBooks: async query => { calls.push({kind:'reference',query}); return []; },
+    findPathBooks: async query => { calls.push({kind:'path',query}); return []; },
+    enrichCategoryPathsBulk: async books => books,
+    enrichVisibleBooks: async books => books,
+    englishKeyboardToHebrew: () => null,
+    setStatus() {}, clearResults() {}, renderResults(books) { h.currentBooks = books; }
+  });
+  await h.searchBooks('אב');
+  assert.equal(calls.some(call => call.kind === 'native'), false);
+  assert.ok(calls.some(call => call.kind === 'reference'));
+  assert.ok(calls.some(call => call.kind === 'path'));
+  calls.length = 0;
+  await h.searchBooks('אבג');
+  assert.equal(calls.filter(call => call.kind === 'native').length, 1);
+});
