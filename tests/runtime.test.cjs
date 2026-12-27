@@ -505,7 +505,7 @@ test('native title search keeps Otzaria minimum of three characters while indepe
   ], {
     MIN_QUERY_LENGTH: 2,
     NATIVE_TITLE_MIN_QUERY_LENGTH: 3,
-    SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
+    SEARCH_LIMIT: 1000, NATIVE_TITLE_SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
     searchSequence: 0, runtimeGeneration: 0, activeResultIndex: -1,
     currentBooks: [], libraryTreeUnavailable: false,
     finderHostCall: async (method, payload) => { calls.push({kind:'native',method,payload}); return []; },
