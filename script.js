@@ -135,7 +135,9 @@
   }
 
   const MIN_QUERY_LENGTH = 2;
-  const SEARCH_LIMIT = 10;
+  // Keep the native book-finder result window broad. Secondary reference and
+  // path matches are additive; they must never substitute for title matches.
+  const SEARCH_LIMIT = 100;
   const SEARCH_DELAY_MS = 105;
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
