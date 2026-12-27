@@ -438,7 +438,7 @@ test('path finder loads only a matching subtree, bounds large results and invali
 
 
 test('native title finder receives the full ranked result set and merges independent lookups without losing positions', async () => {
-  assert.match(source, /const SEARCH_LIMIT = Number\.MAX_SAFE_INTEGER;/,
+  assert.match(source, /const NATIVE_TITLE_SEARCH_LIMIT = Number\.MAX_SAFE_INTEGER;/,
     'the plugin must not impose an arbitrary 1,000-result ceiling');
   const nativeBooks = Array.from({ length: 1205 }, (_, index) => ({
     id: index + 1, title: `ספר ${index + 1}`, bookId: `book-${index + 1}`,
