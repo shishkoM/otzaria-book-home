@@ -245,7 +245,7 @@ test('title identities appear before slow reference, path and metadata; selectio
   const rendered = [];
   const h = harness(['runtimeBackgroundActive', 'numericBookId', 'normalizeSearchText', 'finderBookFolderKey',
     'treeBookKey', 'normalizeBooks', 'referenceLocationKey', 'dedupeFinderResults', 'finderResultKey', 'publishFinderResults', 'searchBooks'], {
-    MIN_QUERY_LENGTH: 2, NATIVE_TITLE_MIN_QUERY_LENGTH: 3, SEARCH_LIMIT: 10, searchSequence: 0, activeResultIndex: -1, currentBooks: [],
+    MIN_QUERY_LENGTH: 2, NATIVE_TITLE_MIN_QUERY_LENGTH: 3, SEARCH_LIMIT: 10, NATIVE_TITLE_SEARCH_LIMIT: Number.MAX_SAFE_INTEGER, searchSequence: 0, activeResultIndex: -1, currentBooks: [],
     libraryTreeUnavailable: false,
     finderHostCall: () => titles.promise, findReferenceBooks: () => refs.promise,
     findPathBooks: () => paths.promise, enrichVisibleBooks: () => metadata.promise,
