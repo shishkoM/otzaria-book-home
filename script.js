@@ -135,6 +135,11 @@
   }
 
   const MIN_QUERY_LENGTH = 2;
+  // Otzaria's native SearchBooks handler does not invoke its title matcher
+  // until the query has at least three characters. Keep the plugin's shorter
+  // threshold for its independent path/reference resolvers, but mirror the
+  // native threshold for library.findBooks.
+  const NATIVE_TITLE_MIN_QUERY_LENGTH = 3;
   // Request a broad native title-search window. The host remains responsible
   // for its own internal search limits; the plugin does not truncate the
   // returned native result array before displaying it.
@@ -10933,7 +10938,9 @@
       // A slow reference resolver, metadata call or whole-library tree does
       // not hold back book identities that have already arrived.
       await Promise.all([
-        finderHostCall('library.findBooks', { query, limit: SEARCH_LIMIT }, current).then((response) => {
+        (query.length >= NATIVE_TITLE_MIN_QUERY_LENGTH
+          ? finderHostCall('library.findBooks', { query, limit: SEARCH_LIMIT }, current)
+          : Promise.resolve([])).then((response) => {
           if (!current()) return;
           regularBooks = normalizeBooks(response);
           publishPrimary();
@@ -10965,7 +10972,7 @@
       let combined = dedupeFinderResults([...titleResults, ...pathResults]);
       // Keyboard correction starts only after both original title/reference and
       // path searches are known to be empty, and not when path lookup failed.
-      const corrected = !combined.length && !libraryTreeUnavailable ? englishKeyboardToHebrew(query) : null;
+      const corrected = !combined.length && !libraryTreeUnavailable && query.length >= NATIVE_TITLE_MIN_QUERY_LENGTH ? englishKeyboardToHebrew(query) : null;
       if (corrected && corrected !== query) {
         const response = await finderHostCall('library.findBooks', { query: corrected, limit: SEARCH_LIMIT }, current);
         if (!current()) return;
