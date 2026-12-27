@@ -10976,7 +10976,7 @@
       // path searches are known to be empty, and not when path lookup failed.
       const corrected = !combined.length && !libraryTreeUnavailable && query.length >= NATIVE_TITLE_MIN_QUERY_LENGTH ? englishKeyboardToHebrew(query) : null;
       if (corrected && corrected !== query) {
-        const response = await finderHostCall('library.findBooks', { query: corrected, limit: SEARCH_LIMIT }, current);
+        const response = await finderHostCall('library.findBooks', { query: corrected, limit: NATIVE_TITLE_SEARCH_LIMIT }, current);
         if (!current()) return;
         const correctedBooks = normalizeBooks(response);
         if (correctedBooks.length) publishFinderResults(correctedBooks);
