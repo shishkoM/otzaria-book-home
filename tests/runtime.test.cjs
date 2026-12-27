@@ -245,7 +245,7 @@ test('title identities appear before slow reference, path and metadata; selectio
   const rendered = [];
   const h = harness(['runtimeBackgroundActive', 'numericBookId', 'normalizeSearchText', 'finderBookFolderKey',
     'treeBookKey', 'normalizeBooks', 'referenceLocationKey', 'dedupeFinderResults', 'finderResultKey', 'publishFinderResults', 'searchBooks'], {
-    MIN_QUERY_LENGTH: 2, SEARCH_LIMIT: 10, searchSequence: 0, activeResultIndex: -1, currentBooks: [],
+    MIN_QUERY_LENGTH: 2, NATIVE_TITLE_MIN_QUERY_LENGTH: 3, SEARCH_LIMIT: 10, searchSequence: 0, activeResultIndex: -1, currentBooks: [],
     libraryTreeUnavailable: false,
     finderHostCall: () => titles.promise, findReferenceBooks: () => refs.promise,
     findPathBooks: () => paths.promise, enrichVisibleBooks: () => metadata.promise,
@@ -438,7 +438,7 @@ test('path finder loads only a matching subtree, bounds large results and invali
 
 
 test('native title finder receives the full ranked result set and merges independent lookups without losing positions', async () => {
-  assert.match(source, /const SEARCH_LIMIT = Number\\.MAX_SAFE_INTEGER;/,
+  assert.match(source, /const SEARCH_LIMIT = Number\.MAX_SAFE_INTEGER;/,
     'the plugin must not impose an arbitrary 1,000-result ceiling');
   const nativeBooks = Array.from({ length: 1205 }, (_, index) => ({
     id: index + 1, title: `ספר ${index + 1}`, bookId: `book-${index + 1}`,
