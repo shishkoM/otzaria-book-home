@@ -135,9 +135,10 @@
   }
 
   const MIN_QUERY_LENGTH = 2;
-  // Keep the native book-finder result window broad. Secondary reference and
-  // path matches are additive; they must never substitute for title matches.
-  const SEARCH_LIMIT = 100;
+  // Request a broad native title-search window. The host remains responsible
+  // for its own internal search limits; the plugin does not truncate the
+  // returned native result array before displaying it.
+  const SEARCH_LIMIT = 1000;
   const SEARCH_DELAY_MS = 105;
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
@@ -10716,18 +10717,13 @@
 
   function dedupeFinderResults(books) {
     const seenLocations = new Set();
-    const seenBooks = new Set();
     return (Array.isArray(books) ? books : []).filter((book) => {
+      // Deduplicate only identical destinations. The same book at a different
+      // page/line is a distinct result and must remain visible, even when one
+      // result came from title search and another from reference resolution.
       const locationKey = referenceLocationKey(book);
-      const bookKey = treeBookKey(book);
-      // Exact same book+resolved location must never appear twice. A normal
-      // title result at the same default location is also suppressed when a
-      // richer resolveRef result already represents it.
       if (seenLocations.has(locationKey)) return false;
-      if (!book?.requestedReference && seenBooks.has(bookKey) &&
-          (Number(book?.index) || 0) === 0) return false;
       seenLocations.add(locationKey);
-      seenBooks.add(bookKey);
       return true;
     });
   }
@@ -10923,7 +10919,9 @@
     let correction = null;
     const publishPrimary = () => {
       if (!current()) return;
-      titleResults = dedupeFinderResults([...referenceBooks, ...regularBooks]).map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
+      // Native title results always lead. Reference results are appended,
+      // and only exact duplicate destinations are removed.
+      titleResults = dedupeFinderResults([...regularBooks, ...referenceBooks]).map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
       if (titleResults.length) publishFinderResults(titleResults);
     };
     try {
