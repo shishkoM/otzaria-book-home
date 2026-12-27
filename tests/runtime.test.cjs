@@ -454,7 +454,7 @@ test('native title finder receives the full ranked result set and merges indepen
   ], {
     MIN_QUERY_LENGTH: 2,
     NATIVE_TITLE_MIN_QUERY_LENGTH: 3,
-    SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
+    SEARCH_LIMIT: 1000, NATIVE_TITLE_SEARCH_LIMIT: Number.MAX_SAFE_INTEGER,
     searchSequence: 0,
     runtimeGeneration: 0,
     activeResultIndex: -1,
