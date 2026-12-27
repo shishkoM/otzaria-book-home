@@ -135,7 +135,22 @@
   }
 
   const MIN_QUERY_LENGTH = 2;
-  const SEARCH_LIMIT = 10;
+  // Otzaria's native SearchBooks handler does not invoke its title matcher
+  // until the query has at least three characters. Keep the plugin's shorter
+  // threshold for its independent path/reference resolvers, but mirror the
+  // native threshold for library.findBooks.
+  const NATIVE_TITLE_MIN_QUERY_LENGTH = 3;
+  // Request a broad native title-search window. The host remains responsible
+  // for its own internal search limits; the plugin does not truncate the
+  // returned native result array before displaying it.
+  // Keep the plugin's independent folder/path scan bounded. Native title
+  // results have a separate ceiling below so this safety cap cannot truncate
+  // Otzaria's ranked title matches.
+  const SEARCH_LIMIT = 1000;
+  // library.findBooks runs Otzaria's own ranked matcher and applies .take(limit)
+  // only after matching. Request the complete native match set; this does not
+  // turn a non-empty query into a whole-library enumeration.
+  const NATIVE_TITLE_SEARCH_LIMIT = Number.MAX_SAFE_INTEGER;
   const SEARCH_DELAY_MS = 105;
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
@@ -10714,18 +10729,13 @@
 
   function dedupeFinderResults(books) {
     const seenLocations = new Set();
-    const seenBooks = new Set();
     return (Array.isArray(books) ? books : []).filter((book) => {
+      // Deduplicate only identical destinations. The same book at a different
+      // page/line is a distinct result and must remain visible, even when one
+      // result came from title search and another from reference resolution.
       const locationKey = referenceLocationKey(book);
-      const bookKey = treeBookKey(book);
-      // Exact same book+resolved location must never appear twice. A normal
-      // title result at the same default location is also suppressed when a
-      // richer resolveRef result already represents it.
       if (seenLocations.has(locationKey)) return false;
-      if (!book?.requestedReference && seenBooks.has(bookKey) &&
-          (Number(book?.index) || 0) === 0) return false;
       seenLocations.add(locationKey);
-      seenBooks.add(bookKey);
       return true;
     });
   }
@@ -10921,14 +10931,18 @@
     let correction = null;
     const publishPrimary = () => {
       if (!current()) return;
-      titleResults = dedupeFinderResults([...referenceBooks, ...regularBooks]).map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
+      // Native title results always lead. Reference results are appended,
+      // and only exact duplicate destinations are removed.
+      titleResults = dedupeFinderResults([...regularBooks, ...referenceBooks]).map((book) => ({ ...book, _finderKey: finderResultKey(book) }));
       if (titleResults.length) publishFinderResults(titleResults);
     };
     try {
       // A slow reference resolver, metadata call or whole-library tree does
       // not hold back book identities that have already arrived.
       await Promise.all([
-        finderHostCall('library.findBooks', { query, limit: SEARCH_LIMIT }, current).then((response) => {
+        (query.length >= NATIVE_TITLE_MIN_QUERY_LENGTH
+          ? finderHostCall('library.findBooks', { query, limit: NATIVE_TITLE_SEARCH_LIMIT }, current)
+          : Promise.resolve([])).then((response) => {
           if (!current()) return;
           regularBooks = normalizeBooks(response);
           publishPrimary();
@@ -10960,9 +10974,9 @@
       let combined = dedupeFinderResults([...titleResults, ...pathResults]);
       // Keyboard correction starts only after both original title/reference and
       // path searches are known to be empty, and not when path lookup failed.
-      const corrected = !combined.length && !libraryTreeUnavailable ? englishKeyboardToHebrew(query) : null;
+      const corrected = !combined.length && !libraryTreeUnavailable && query.length >= NATIVE_TITLE_MIN_QUERY_LENGTH ? englishKeyboardToHebrew(query) : null;
       if (corrected && corrected !== query) {
-        const response = await finderHostCall('library.findBooks', { query: corrected, limit: SEARCH_LIMIT }, current);
+        const response = await finderHostCall('library.findBooks', { query: corrected, limit: NATIVE_TITLE_SEARCH_LIMIT }, current);
         if (!current()) return;
         const correctedBooks = normalizeBooks(response);
         if (correctedBooks.length) publishFinderResults(correctedBooks);
