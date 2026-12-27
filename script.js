@@ -138,7 +138,12 @@
   // Request a broad native title-search window. The host remains responsible
   // for its own internal search limits; the plugin does not truncate the
   // returned native result array before displaying it.
-  const SEARCH_LIMIT = 1000;
+  // library.findBooks delegates to Otzaria's own ranked title-search engine,
+  // but the host applies this limit with .take(limit). Use the largest exact JS
+  // integer so the plugin receives the full native match set, not an arbitrary
+  // 1,000-row slice. This does NOT search the whole library: the host still
+  // applies its normal query matching and ranking before returning results.
+  const SEARCH_LIMIT = Number.MAX_SAFE_INTEGER;
   const SEARCH_DELAY_MS = 105;
   const HIDDEN_PLUGIN_KEYS_STORAGE = 'home_page_hidden_plugins_v1';
   let hiddenPluginKeys = new Set();
